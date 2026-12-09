@@ -49,31 +49,45 @@ pub fn measurements(ui: &mut Ui, project: &mut Project) {
             project.measurements.clear();
         }
         if ui.small_button("Close polyline").clicked() {
-            let closed = project.measurements.polylines.last().map(|p| p.closed_length()).unwrap_or(0.0);
+            let closed = project
+                .measurements
+                .polylines
+                .last()
+                .map(|p| p.closed_length())
+                .unwrap_or(0.0);
             project.log_info(format!("Closed polyline length {closed:.4} m"));
         }
     });
     ui.separator();
     if project.measurements.is_empty() && project.measurements.pending.is_empty() {
-        ui.label(RichText::new("Use the Measure tools in the toolbar, then click in the viewport.").weak().small());
+        ui.label(
+            RichText::new("Use the Measure tools in the toolbar, then click in the viewport.")
+                .weak()
+                .small(),
+        );
         return;
     }
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        for seg in &project.measurements.segments {
-            ui.label(RichText::new(seg.summary()).monospace().small());
-        }
-        for angle in &project.measurements.angles {
-            ui.label(RichText::new(angle.summary()).monospace().small());
-        }
-        for line in &project.measurements.polylines {
-            ui.label(RichText::new(line.summary()).monospace().small());
-        }
-        if !project.measurements.pending.is_empty() {
-            ui.label(
-                RichText::new(format!("{} point(s) pending", project.measurements.pending.len()))
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            for seg in &project.measurements.segments {
+                ui.label(RichText::new(seg.summary()).monospace().small());
+            }
+            for angle in &project.measurements.angles {
+                ui.label(RichText::new(angle.summary()).monospace().small());
+            }
+            for line in &project.measurements.polylines {
+                ui.label(RichText::new(line.summary()).monospace().small());
+            }
+            if !project.measurements.pending.is_empty() {
+                ui.label(
+                    RichText::new(format!(
+                        "{} point(s) pending",
+                        project.measurements.pending.len()
+                    ))
                     .small()
                     .weak(),
-            );
-        }
-    });
+                );
+            }
+        });
 }

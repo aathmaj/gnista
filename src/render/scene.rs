@@ -89,7 +89,11 @@ pub struct EdlSettings {
 
 impl Default for EdlSettings {
     fn default() -> Self {
-        Self { enabled: true, strength: 0.6, radius: 2.5 }
+        Self {
+            enabled: true,
+            strength: 0.6,
+            radius: 2.5,
+        }
     }
 }
 
@@ -142,7 +146,10 @@ mod tests {
     #[test]
     fn clip_box_keeps_only_inside() {
         let mut c = ClipBox::default();
-        c.fit(&Aabb { min: [0.0, 0.0, 0.0], max: [10.0, 10.0, 10.0] });
+        c.fit(&Aabb {
+            min: [0.0, 0.0, 0.0],
+            max: [10.0, 10.0, 10.0],
+        });
         assert!(c.keeps(&[5.0, 5.0, 5.0]));
         c.enabled = true;
         c.min = [2.0, 2.0, 2.0];

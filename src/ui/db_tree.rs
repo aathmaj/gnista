@@ -14,7 +14,11 @@ pub fn show(ui: &mut Ui, project: &mut Project) -> Option<u64> {
         .show(ui, |ui| {
             if project.tree.roots.is_empty() {
                 ui.label(RichText::new("No cloud loaded.").weak());
-                ui.label(RichText::new("Use File > Import or drop a file here.").weak().small());
+                ui.label(
+                    RichText::new("Use File > Import or drop a file here.")
+                        .weak()
+                        .small(),
+                );
                 return;
             }
             // Items are cloned so the row rendering can borrow the project
@@ -27,7 +31,13 @@ pub fn show(ui: &mut Ui, project: &mut Project) -> Option<u64> {
     clicked
 }
 
-fn item_row(ui: &mut Ui, project: &mut Project, item: &DbItem, path: usize, clicked: &mut Option<u64>) {
+fn item_row(
+    ui: &mut Ui,
+    project: &mut Project,
+    item: &DbItem,
+    path: usize,
+    clicked: &mut Option<u64>,
+) {
     match item {
         DbItem::Folder { name, children } => {
             let key = format!("folder/{path}/{name}");
@@ -44,7 +54,15 @@ fn item_row(ui: &mut Ui, project: &mut Project, item: &DbItem, path: usize, clic
                 });
             project.tree.expanded.insert(key, head.openness > 0.5);
         }
-        DbItem::Cloud { cloud, color_spec } => cloud_row(ui, project, cloud.id, &cloud.meta.name, cloud.len(), color_spec, clicked),
+        DbItem::Cloud { cloud, color_spec } => cloud_row(
+            ui,
+            project,
+            cloud.id,
+            &cloud.meta.name,
+            cloud.len(),
+            color_spec,
+            clicked,
+        ),
     }
 }
 
@@ -69,12 +87,17 @@ fn cloud_row(
 
         // Swatch showing the colour source.
         let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
-        ui.painter().rect_filled(rect, 2.0, swatch_color(project, id, spec));
+        ui.painter()
+            .rect_filled(rect, 2.0, swatch_color(project, id, spec));
 
         let label = format!("{name}  ·  {}", human_points(points));
         let response = ui.selectable_label(
             selected,
-            RichText::new(label).color(if visible { Color32::from_gray(220) } else { Color32::from_gray(130) }),
+            RichText::new(label).color(if visible {
+                Color32::from_gray(220)
+            } else {
+                Color32::from_gray(130)
+            }),
         );
         if response.clicked() {
             let additive = ui.input(|i| i.modifiers.command || i.modifiers.shift);
@@ -115,18 +138,36 @@ pub fn colour_menu(ui: &mut Ui, project: &mut Project, id: u64, spec: &RenderCol
                 .map(|s| crate::cloud::available_attributes(&s.cloud))
                 .unwrap_or_default();
             let mut chosen: Option<RenderColorSpec> = None;
-            if ui.selectable_label(matches!(spec, RenderColorSpec::Rgb), "RGB").clicked() {
+            if ui
+                .selectable_label(matches!(spec, RenderColorSpec::Rgb), "RGB")
+                .clicked()
+            {
                 chosen = Some(RenderColorSpec::Rgb);
             }
-            if ui.selectable_label(matches!(spec, RenderColorSpec::Uniform(_)), "Uniform").clicked() {
+            if ui
+                .selectable_label(matches!(spec, RenderColorSpec::Uniform(_)), "Uniform")
+                .clicked()
+            {
                 chosen = Some(RenderColorSpec::Uniform([200, 200, 200]));
             }
-            if ui.selectable_label(matches!(spec, RenderColorSpec::Classification { .. }), "Classification").clicked() {
-                chosen = Some(RenderColorSpec::Classification { hide_invisible: true });
+            if ui
+                .selectable_label(
+                    matches!(spec, RenderColorSpec::Classification { .. }),
+                    "Classification",
+                )
+                .clicked()
+            {
+                chosen = Some(RenderColorSpec::Classification {
+                    hide_invisible: true,
+                });
             }
             for attr in attributes {
-                let active = matches!(spec, RenderColorSpec::Scalar { attribute, .. } if *attribute == attr);
-                if ui.selectable_label(active, format!("By {}", attr.label())).clicked() {
+                let active =
+                    matches!(spec, RenderColorSpec::Scalar { attribute, .. } if *attribute == attr);
+                if ui
+                    .selectable_label(active, format!("By {}", attr.label()))
+                    .clicked()
+                {
                     let (min, max) = scalar_range(project, id, &attr);
                     chosen = Some(RenderColorSpec::Scalar {
                         attribute: attr,
@@ -160,7 +201,9 @@ pub fn spec_label(spec: &RenderColorSpec) -> String {
     match spec {
         RenderColorSpec::Rgb => "RGB".to_string(),
         RenderColorSpec::Uniform(_) => "Uniform".to_string(),
-        RenderColorSpec::Scalar { attribute, map, .. } => format!("{} / {}", attribute.label(), map.name()),
+        RenderColorSpec::Scalar { attribute, map, .. } => {
+            format!("{} / {}", attribute.label(), map.name())
+        }
         RenderColorSpec::Classification { .. } => "Classification".to_string(),
     }
 }

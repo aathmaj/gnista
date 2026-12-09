@@ -124,7 +124,10 @@ impl CloudData {
 
     /// Gathers rows by index. Indices must be in bounds.
     pub fn gather(&self, idx: &[u32]) -> CloudData {
-        fn pick<T: Copy + Default + Send + Sync>(col: &Option<Vec<T>>, idx: &[u32]) -> Option<Vec<T>> {
+        fn pick<T: Copy + Default + Send + Sync>(
+            col: &Option<Vec<T>>,
+            idx: &[u32],
+        ) -> Option<Vec<T>> {
             col.as_ref().map(|c| {
                 idx.par_iter()
                     .map(|&i| c.get(i as usize).copied().unwrap_or_default())

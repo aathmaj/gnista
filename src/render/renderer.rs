@@ -76,8 +76,18 @@ pub struct UploadedCloud {
 }
 
 impl UploadedCloud {
-    pub fn from_parts(id: u64, origin: [f64; 3], data: Vec<GpuPoint>, nodes: Vec<FlatNode>) -> Self {
-        Self { id, origin, data, nodes }
+    pub fn from_parts(
+        id: u64,
+        origin: [f64; 3],
+        data: Vec<GpuPoint>,
+        nodes: Vec<FlatNode>,
+    ) -> Self {
+        Self {
+            id,
+            origin,
+            data,
+            nodes,
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -110,7 +120,14 @@ pub struct ChunkCache {
 
 impl ChunkCache {
     pub fn new(budget: u64) -> Self {
-        Self { chunks: HashMap::new(), bytes: 0, budget, tick: 0, hits: 0, misses: 0 }
+        Self {
+            chunks: HashMap::new(),
+            bytes: 0,
+            budget,
+            tick: 0,
+            hits: 0,
+            misses: 0,
+        }
     }
 
     pub fn bytes(&self) -> u64 {
@@ -156,7 +173,11 @@ impl ChunkCache {
     /// Evicts least recently used chunks until the cache fits the budget.
     pub fn enforce_budget(&mut self) {
         while self.bytes > self.budget && !self.chunks.is_empty() {
-            let victim = self.chunks.iter().min_by_key(|(_, c)| c.last_used).map(|(k, _)| *k);
+            let victim = self
+                .chunks
+                .iter()
+                .min_by_key(|(_, c)| c.last_used)
+                .map(|(k, _)| *k);
             match victim {
                 Some(k) => {
                     if let Some(c) = self.chunks.remove(&k) {
@@ -234,8 +255,12 @@ pub fn plan_frame(
     let near = projection::NEAR;
     let far = (camera.distance.max(1.0) * 1000.0) as f32;
     let proj = match camera.projection {
-        Projection::Perspective => projection::perspective(camera.fov_y_rad as f32, aspect, near, far),
-        Projection::Orthographic => projection::orthographic(camera.ortho_height as f32, aspect, near, far),
+        Projection::Perspective => {
+            projection::perspective(camera.fov_y_rad as f32, aspect, near, far)
+        }
+        Projection::Orthographic => {
+            projection::orthographic(camera.ortho_height as f32, aspect, near, far)
+        }
     };
     let eye = camera.eye();
     let fwd = camera.forward();
@@ -275,12 +300,27 @@ pub fn plan_frame(
             sse_bias: view.sse_bias,
             point_budget: budget,
             clip: clip.map(|b| Aabb {
-                min: [b.min[0] - origin[0], b.min[1] - origin[1], b.min[2] - origin[2]],
-                max: [b.max[0] - origin[0], b.max[1] - origin[1], b.max[2] - origin[2]],
+                min: [
+                    b.min[0] - origin[0],
+                    b.min[1] - origin[1],
+                    b.min[2] - origin[2],
+                ],
+                max: [
+                    b.max[0] - origin[0],
+                    b.max[1] - origin[1],
+                    b.max[2] - origin[2],
+                ],
             }),
         };
         let mut visible_chunks = VisibleChunks::default();
-        query::traverse(&cloud.nodes, &local_camera, &frustum, viewport[1], &local_view, &mut visible_chunks);
+        query::traverse(
+            &cloud.nodes,
+            &local_camera,
+            &frustum,
+            viewport[1],
+            &local_view,
+            &mut visible_chunks,
+        );
         plan.nodes_visited += visible_chunks.nodes_visited;
         let mut first = 0u32;
         for (chunk, count) in &visible_chunks.chunks {
@@ -347,7 +387,12 @@ impl PointRenderer {
         Arc::new(Self::build(device, queue, target_format, budget))
     }
 
-    pub fn build(device: &wgpu::Device, queue: wgpu::Queue, target_format: wgpu::TextureFormat, budget: u64) -> Self {
+    pub fn build(
+        device: &wgpu::Device,
+        queue: wgpu::Queue,
+        target_format: wgpu::TextureFormat,
+        budget: u64,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("pointforge-points"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
@@ -360,10 +405,24 @@ impl PointRenderer {
                 mapped_at_creation: false,
             })
         };
-        let frame_uniforms = uniform("pointforge-frame", std::mem::size_of::<FrameUniforms>() as u64);
-        let cloud_uniforms = uniform("pointforge-cloud", std::mem::size_of::<CloudUniforms>() as u64);
-        let frame_layout = uniform_layout(device, "pointforge-frame-layout", wgpu::ShaderStages::VERTEX_FRAGMENT);
-        let cloud_layout = uniform_layout(device, "pointforge-cloud-layout", wgpu::ShaderStages::VERTEX);
+        let frame_uniforms = uniform(
+            "pointforge-frame",
+            std::mem::size_of::<FrameUniforms>() as u64,
+        );
+        let cloud_uniforms = uniform(
+            "pointforge-cloud",
+            std::mem::size_of::<CloudUniforms>() as u64,
+        );
+        let frame_layout = uniform_layout(
+            device,
+            "pointforge-frame-layout",
+            wgpu::ShaderStages::VERTEX_FRAGMENT,
+        );
+        let cloud_layout = uniform_layout(
+            device,
+            "pointforge-cloud-layout",
+            wgpu::ShaderStages::VERTEX,
+        );
         let depth_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("pointforge-depth-layout"),
             entries: &[
@@ -388,17 +447,27 @@ impl PointRenderer {
         let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("pointforge-frame-bind"),
             layout: &frame_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: frame_uniforms.as_entire_binding() }],
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: frame_uniforms.as_entire_binding(),
+            }],
         });
         let cloud_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("pointforge-cloud-bind"),
             layout: &cloud_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: cloud_uniforms.as_entire_binding() }],
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: cloud_uniforms.as_entire_binding(),
+            }],
         });
         let (depth_view, depth_bind_group) = create_depth_target(device, &depth_layout, [1, 1]);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("pointforge-points-layout"),
-            bind_group_layouts: &[Some(&frame_layout), Some(&cloud_layout), Some(&depth_layout)],
+            bind_group_layouts: &[
+                Some(&frame_layout),
+                Some(&cloud_layout),
+                Some(&depth_layout),
+            ],
             immediate_size: 0,
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -411,8 +480,16 @@ impl PointRenderer {
                     array_stride: VERTEX_BYTES as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &[
-                        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
-                        wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm8x4, offset: 12, shader_location: 1 },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x3,
+                            offset: 0,
+                            shader_location: 0,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Unorm8x4,
+                            offset: 12,
+                            shader_location: 1,
+                        },
                     ],
                 })],
                 compilation_options: Default::default(),
@@ -524,13 +601,23 @@ impl PointRenderer {
                 continue;
             }
             let slice = &cloud.data[offset..end];
-            let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("pointforge-chunk"),
-                contents: bytemuck::cast_slice(slice),
-                usage: wgpu::BufferUsages::VERTEX,
-            });
+            let buffer = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("pointforge-chunk"),
+                    contents: bytemuck::cast_slice(slice),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
             let bytes = slice.len() as u64 * VERTEX_BYTES as u64;
-            self.cache.insert(key, CachedChunk { buffer, vertices: slice.len() as u32, bytes, last_used: 0 });
+            self.cache.insert(
+                key,
+                CachedChunk {
+                    buffer,
+                    vertices: slice.len() as u32,
+                    bytes,
+                    last_used: 0,
+                },
+            );
             uploaded += 1;
         }
         self.cache.enforce_budget();
@@ -541,7 +628,12 @@ impl PointRenderer {
     ///
     /// The copies stay on the GPU (`copy_buffer_to_buffer`), so a cloud spread
     /// over hundreds of chunks still costs one vertex buffer and one draw.
-    fn bind_cloud(&mut self, encoder: &mut wgpu::CommandEncoder, cloud: &UploadedCloud, plan: &FramePlan) {
+    fn bind_cloud(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        cloud: &UploadedCloud,
+        plan: &FramePlan,
+    ) {
         let total: u64 = plan
             .commands
             .iter()
@@ -551,7 +643,10 @@ impl PointRenderer {
         if total == 0 {
             return;
         }
-        let existing = self.bindings.get(&cloud.id).map(|b| (b.vertices, b.buffer.clone()));
+        let existing = self
+            .bindings
+            .get(&cloud.id)
+            .map(|b| (b.vertices, b.buffer.clone()));
         if existing.as_ref().map(|(v, _)| *v) == Some(total as u32) {
             return;
         }
@@ -576,7 +671,13 @@ impl PointRenderer {
             }
             cursor += len;
         }
-        self.bindings.insert(cloud.id, CloudBinding { buffer, vertices: total as u32 });
+        self.bindings.insert(
+            cloud.id,
+            CloudBinding {
+                buffer,
+                vertices: total as u32,
+            },
+        );
     }
     /// Resizes the depth target of the EDL first pass when the viewport grows.
     fn ensure_depth(&mut self, size: [u32; 2]) {
@@ -616,8 +717,12 @@ impl PointRenderer {
         let near = projection::NEAR;
         let far = (camera.distance.max(1.0) * 1000.0) as f32;
         let proj = match camera.projection {
-            Projection::Perspective => projection::perspective(camera.fov_y_rad as f32, aspect, near, far),
-            Projection::Orthographic => projection::orthographic(camera.ortho_height as f32, aspect, near, far),
+            Projection::Perspective => {
+                projection::perspective(camera.fov_y_rad as f32, aspect, near, far)
+            }
+            Projection::Orthographic => {
+                projection::orthographic(camera.ortho_height as f32, aspect, near, far)
+            }
         };
         let eye = camera.eye();
         let fwd = camera.forward();
@@ -632,10 +737,21 @@ impl PointRenderer {
             view_proj: vp.to_cols_array_2d(),
             eye_hi: [eye[0] as f32, eye[1] as f32, eye[2] as f32, 1.0],
             eye_lo: [0.0; 4],
-            viewport: [size[0] as f32, size[1] as f32, view.edl.strength, view.edl.radius],
-            flags: [if view.edl.enabled { 1.0 } else { 0.0 }, view.point_size, 0.0, 0.0],
+            viewport: [
+                size[0] as f32,
+                size[1] as f32,
+                view.edl.strength,
+                view.edl.radius,
+            ],
+            flags: [
+                if view.edl.enabled { 1.0 } else { 0.0 },
+                view.point_size,
+                0.0,
+                0.0,
+            ],
         };
-        self.queue.write_buffer(&self.frame_uniforms, 0, bytemuck::bytes_of(&frame));
+        self.queue
+            .write_buffer(&self.frame_uniforms, 0, bytemuck::bytes_of(&frame));
         if view.edl.enabled {
             // The depth pre-pass samples the depth texture, so it must exist
             // before the pass is recorded; creating it here also means a
@@ -711,22 +827,12 @@ impl PointRenderer {
             // The caller already recorded the depth pre-pass in `prepare`;
             // nothing to do here beyond drawing the shaded splats.
         }
-        let commands: Vec<&DrawCommand> = plan
-            .commands
-            .iter()
-            .filter(|cmd| cmd.count > 0)
-            .collect();
+        let commands: Vec<&DrawCommand> =
+            plan.commands.iter().filter(|cmd| cmd.count > 0).collect();
         if commands.is_empty() {
             return;
         }
-        pass.set_viewport(
-            0.0,
-            0.0,
-            size[0] as f32,
-            size[1] as f32,
-            0.0,
-            1.0,
-        );
+        pass.set_viewport(0.0, 0.0, size[0] as f32, size[1] as f32, 0.0, 1.0);
         self.record_draws(pass, clouds);
     }
 
@@ -751,7 +857,8 @@ impl PointRenderer {
                 ],
                 params: [1.0, 1.0, 0.0, 0.0],
             };
-            self.queue.write_buffer(&self.cloud_uniforms, 0, bytemuck::bytes_of(&uniforms));
+            self.queue
+                .write_buffer(&self.cloud_uniforms, 0, bytemuck::bytes_of(&uniforms));
             pass.set_bind_group(1, &self.cloud_bind_group, &[]);
             pass.set_vertex_buffer(0, binding.buffer.slice(..));
             let Some(slot) = self.slots.get(&cloud.id) else {
@@ -778,7 +885,10 @@ impl PointRenderer {
         let mut args: Vec<u32> = Vec::with_capacity(plan.commands.len() * 4);
         for cmd in &plan.commands {
             let next = slots.len();
-            let entry = slots.entry(cmd.cloud).or_insert(CloudSlots { start: next, count: 0 });
+            let entry = slots.entry(cmd.cloud).or_insert(CloudSlots {
+                start: next,
+                count: 0,
+            });
             entry.count += 1;
             // vertex_count, instance_count, first_vertex, first_instance
             args.extend_from_slice(&[6, cmd.count, cmd.first, 0]);
@@ -798,7 +908,8 @@ impl PointRenderer {
             });
             self.indirect_slots = self.indirect.size() / INDIRECT_BYTES as u64;
         }
-        self.queue.write_buffer(&self.indirect, 0, bytemuck::cast_slice(&args));
+        self.queue
+            .write_buffer(&self.indirect, 0, bytemuck::cast_slice(&args));
         self.slots = slots;
     }
 }
@@ -817,7 +928,11 @@ fn create_depth_target(
 ) -> (wgpu::TextureView, wgpu::BindGroup) {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("pointforge-depth"),
-        size: wgpu::Extent3d { width: size[0].max(1), height: size[1].max(1), depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: size[0].max(1),
+            height: size[1].max(1),
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -831,14 +946,24 @@ fn create_depth_target(
         label: Some("pointforge-depth-bind"),
         layout,
         entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(&sampler),
+            },
         ],
     });
     (view, bind_group)
 }
 
-fn uniform_layout(device: &wgpu::Device, label: &str, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayout {
+fn uniform_layout(
+    device: &wgpu::Device,
+    label: &str,
+    visibility: wgpu::ShaderStages,
+) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some(label),
         entries: &[wgpu::BindGroupLayoutEntry {

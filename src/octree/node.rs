@@ -59,15 +59,21 @@ impl FlatNode {
     }
 
     pub fn contains(&self, p: &[f64; 3]) -> bool {
-        p[0] >= self.min[0] && p[0] <= self.max[0]
-            && p[1] >= self.min[1] && p[1] <= self.max[1]
-            && p[2] >= self.min[2] && p[2] <= self.max[2]
+        p[0] >= self.min[0]
+            && p[0] <= self.max[0]
+            && p[1] >= self.min[1]
+            && p[1] <= self.max[1]
+            && p[2] >= self.min[2]
+            && p[2] <= self.max[2]
     }
 
     pub fn intersects(&self, bmin: &[f64; 3], bmax: &[f64; 3]) -> bool {
-        self.min[0] <= bmax[0] && self.max[0] >= bmin[0]
-            && self.min[1] <= bmax[1] && self.max[1] >= bmin[1]
-            && self.min[2] <= bmax[2] && self.max[2] >= bmin[2]
+        self.min[0] <= bmax[0]
+            && self.max[0] >= bmin[0]
+            && self.min[1] <= bmax[1]
+            && self.max[1] >= bmin[1]
+            && self.min[2] <= bmax[2]
+            && self.max[2] >= bmin[2]
     }
 }
 
@@ -131,8 +137,14 @@ impl FlatNode {
         let u32_at = |o: usize| u32::from_le_bytes([buf[o], buf[o + 1], buf[o + 2], buf[o + 3]]);
         let f64_at = |o: usize| {
             f64::from_le_bytes([
-                buf[o], buf[o + 1], buf[o + 2], buf[o + 3],
-                buf[o + 4], buf[o + 5], buf[o + 6], buf[o + 7],
+                buf[o],
+                buf[o + 1],
+                buf[o + 2],
+                buf[o + 3],
+                buf[o + 4],
+                buf[o + 5],
+                buf[o + 6],
+                buf[o + 7],
             ])
         };
         Some(Self {

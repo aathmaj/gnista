@@ -31,7 +31,9 @@ impl Frustum {
             // Reversed-Z would need `r3 + r2`; `projection::perspective` uses [0, 1].
             r3 - r2,
         ];
-        Self { planes: p.map(normalize_plane) }
+        Self {
+            planes: p.map(normalize_plane),
+        }
     }
 
     /// `true` when the box is entirely outside at least one plane.
@@ -118,7 +120,13 @@ pub struct TraversalOptions {
 
 impl Default for TraversalOptions {
     fn default() -> Self {
-        Self { screen_height: 1080.0, fov_y_rad: 0.785, max_sse: 3.0, max_level: 32, point_budget: 2_000_000 }
+        Self {
+            screen_height: 1080.0,
+            fov_y_rad: 0.785,
+            max_sse: 3.0,
+            max_level: 32,
+            point_budget: 2_000_000,
+        }
     }
 }
 

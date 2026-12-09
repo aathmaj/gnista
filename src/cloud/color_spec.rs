@@ -31,7 +31,12 @@ impl ScalarField {
         if max <= min {
             max = min + 1e-6;
         }
-        Self { name: name.into(), values, min, max }
+        Self {
+            name: name.into(),
+            values,
+            min,
+            max,
+        }
     }
 
     pub fn memory_bytes(&self) -> usize {
@@ -67,8 +72,7 @@ impl ScalarAttribute {
 }
 
 /// How a cloud is coloured.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[derive(Default)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
 pub enum RenderColorSpec {
     /// The cloud's own RGB attribute (or a flat grey fallback).
     #[default]
@@ -90,7 +94,6 @@ pub enum RenderColorSpec {
         hide_invisible: bool,
     },
 }
-
 
 /// What the GPU receives per point, variant-packed into 8 bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

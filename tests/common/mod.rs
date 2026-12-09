@@ -115,7 +115,6 @@ pub fn max_axis_error(a: &CloudData, b: &CloudData) -> f64 {
     worst
 }
 
-
 /// Scratch directory that deletes itself when the test ends.
 pub fn scratch(prefix: &str) -> pointforge::scratch::TempDir {
     pointforge::scratch::temp_dir(prefix)

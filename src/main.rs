@@ -15,7 +15,10 @@ fn main() -> anyhow::Result<()> {
     if !cli.is_empty() {
         std::process::exit(cli::run(&cli));
     }
-    let start = std::env::args().skip(1).map(PathBuf::from).find(|p| p.exists());
+    let start = std::env::args()
+        .skip(1)
+        .map(PathBuf::from)
+        .find(|p| p.exists());
     run_gui(start)
 }
 
@@ -23,7 +26,11 @@ fn main() -> anyhow::Result<()> {
 fn run_gui(start: Option<PathBuf>) -> anyhow::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(format!("{} {}", pointforge::APP_NAME, pointforge::APP_VERSION))
+            .with_title(format!(
+                "{} {}",
+                pointforge::APP_NAME,
+                pointforge::APP_VERSION
+            ))
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([960.0, 600.0])
             .with_drag_and_drop(true),

@@ -19,7 +19,12 @@ pub const EXPORT_FORMATS: &[(&str, &str)] = &[
 ];
 
 /// Imports one file, dispatching on its extension.
-pub fn import_file(path: &Path, name: &str, options: &ImportOptions, progress: &Progress) -> Result<JobOutcome> {
+pub fn import_file(
+    path: &Path,
+    name: &str,
+    options: &ImportOptions,
+    progress: &Progress,
+) -> Result<JobOutcome> {
     let format = PointFormat::from_path(path).ok_or_else(|| Error::UnsupportedFormat {
         path: path.to_path_buf(),
         detail: "supported: las, laz, copc.laz, e57, ply, csv, xyz, txt".to_string(),
@@ -35,12 +40,17 @@ pub fn import_file(path: &Path, name: &str, options: &ImportOptions, progress: &
             let info = crate::formats::copc::read_info(path)?;
             progress.set_total(info.point_count.max(1));
             progress.set_stage("streaming COPC".to_string());
-            vec![crate::formats::copc::read_cloud(path, name.to_string(), None, None)?]
+            vec![crate::formats::copc::read_cloud(
+                path,
+                name.to_string(),
+                None,
+                None,
+            )?]
         }
         PointFormat::E57 => crate::formats::e57::read_all(path)?,
         PointFormat::Ply => vec![crate::formats::ply::read_cloud(path, name.to_string())?],
         PointFormat::Csv | PointFormat::Xyz | PointFormat::Txt => {
-            vec![crate::formats::ascii::read_cloud(path, name.to_string(), &options.ascii)?]
+            vec![read_ascii(path, name, options)?]
         }
     };
     progress.check()?;
@@ -49,12 +59,49 @@ pub fn import_file(path: &Path, name: &str, options: &ImportOptions, progress: &
         cloud.meta.source_path = Some(path.to_path_buf());
     }
     if clouds.is_empty() {
-        return Err(Error::invalid(format!("{} contains no clouds", path.display())));
+        return Err(Error::invalid(format!(
+            "{} contains no clouds",
+            path.display()
+        )));
     }
     Ok(match clouds.len() {
         1 => JobOutcome::Cloud(Box::new(clouds.remove(0))),
         _ => JobOutcome::Clouds(clouds),
     })
+}
+
+/// Reads a delimited text file, completing the caller's column mapping when
+/// it only covers part of the file.
+///
+/// `ImportOptions::default()` is what a script or the CLI passes: it maps X/Y/Z
+/// and nothing else. Applying that verbatim to a 31 column survey export would
+/// silently drop every other attribute, so a partially specified mapping is
+/// refined from the layout of the file itself:
+///
+/// * a header row supplies the roles for the columns the caller left out;
+/// * a comma (or semicolon, tab) separated file that matches the PointForge CSV
+///   export layout keeps its intensity, classification and colour columns.
+fn read_ascii(path: &Path, name: &str, options: &ImportOptions) -> Result<Cloud> {
+    let mut ascii = options.ascii.clone();
+    let only_xyz = ascii.columns.iter().all(|c| {
+        matches!(
+            c,
+            crate::formats::ascii::AsciiColumn::X
+                | crate::formats::ascii::AsciiColumn::Y
+                | crate::formats::ascii::AsciiColumn::Z
+        )
+    });
+    if only_xyz && !ascii.has_header {
+        match crate::formats::ascii::sniff(path) {
+            Ok(preview) if preview.guess.len() > ascii.columns.len() => {
+                ascii.columns = preview.guess;
+                ascii.has_header = preview.has_header;
+                ascii.delimiter = preview.delimiter;
+            }
+            _ => {}
+        }
+    }
+    crate::formats::ascii::read_cloud(path, name.to_string(), &ascii)
 }
 
 /// Writes clouds to `path`, picking the writer from the extension.
@@ -72,7 +119,11 @@ pub fn export_clouds(path: &Path, clouds: &[Cloud], progress: &Progress) -> Resu
         .and_then(|e| e.to_str())
         .map(|n| n.to_ascii_lowercase().ends_with(".copc.laz"))
         .unwrap_or(false);
-    let format = if copc { Some(PointFormat::Copc) } else { PointFormat::from_extension(&ext) };
+    let format = if copc {
+        Some(PointFormat::Copc)
+    } else {
+        PointFormat::from_extension(&ext)
+    };
     let format = format.ok_or_else(|| Error::UnsupportedFormat {
         path: path.to_path_buf(),
         detail: "export supports las, laz, copc.laz, e57, ply and csv".to_string(),
@@ -82,14 +133,22 @@ pub fn export_clouds(path: &Path, clouds: &[Cloud], progress: &Progress) -> Resu
         PointFormat::Las | PointFormat::Laz => {
             for cloud in clouds {
                 progress.check()?;
-                let target = if clouds.len() > 1 { numbered(path, &cloud.meta.name) } else { path.to_path_buf() };
+                let target = if clouds.len() > 1 {
+                    numbered(path, &cloud.meta.name)
+                } else {
+                    path.to_path_buf()
+                };
                 crate::formats::las::write(&target, &cloud.data)?;
             }
         }
         PointFormat::Copc => {
             for cloud in clouds {
                 progress.check()?;
-                let target = if clouds.len() > 1 { numbered(path, &cloud.meta.name) } else { path.to_path_buf() };
+                let target = if clouds.len() > 1 {
+                    numbered(path, &cloud.meta.name)
+                } else {
+                    path.to_path_buf()
+                };
                 let temp = target.with_extension("tmp.las");
                 crate::formats::las::write(&temp, &cloud.data)?;
                 let result = crate::formats::copc::convert(&temp, &target, 50_000);
@@ -103,14 +162,22 @@ pub fn export_clouds(path: &Path, clouds: &[Cloud], progress: &Progress) -> Resu
         PointFormat::Ply => {
             for cloud in clouds {
                 progress.check()?;
-                let target = if clouds.len() > 1 { numbered(path, &cloud.meta.name) } else { path.to_path_buf() };
+                let target = if clouds.len() > 1 {
+                    numbered(path, &cloud.meta.name)
+                } else {
+                    path.to_path_buf()
+                };
                 crate::formats::ply::write(&target, &cloud.data, true)?;
             }
         }
         PointFormat::Csv | PointFormat::Xyz | PointFormat::Txt => {
             for cloud in clouds {
                 progress.check()?;
-                let target = if clouds.len() > 1 { numbered(path, &cloud.meta.name) } else { path.to_path_buf() };
+                let target = if clouds.len() > 1 {
+                    numbered(path, &cloud.meta.name)
+                } else {
+                    path.to_path_buf()
+                };
                 crate::formats::csv_export::write(&target, &cloud.data)?;
             }
         }
@@ -125,9 +192,19 @@ pub fn numbered(path: &Path, name: &str) -> std::path::PathBuf {
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("");
     let clean: String = name
         .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
-    let file = if ext.is_empty() { format!("{stem}_{clean}") } else { format!("{stem}_{clean}.{ext}") };
+    let file = if ext.is_empty() {
+        format!("{stem}_{clean}")
+    } else {
+        format!("{stem}_{clean}.{ext}")
+    };
     path.with_file_name(file)
 }
 
@@ -156,13 +233,21 @@ mod tests {
     #[test]
     fn numbered_keeps_extension() {
         let p = numbered(Path::new("scan.laz"), "part a");
-        assert_eq!(p.file_name().and_then(|f| f.to_str()), Some("scan_part_a.laz"));
+        assert_eq!(
+            p.file_name().and_then(|f| f.to_str()),
+            Some("scan_part_a.laz")
+        );
     }
 
     #[test]
     fn missing_file_is_an_error() {
         let progress = Progress::new(1);
-        let err = import_file(Path::new("nope-123.ply"), "nope", &ImportOptions::default(), &progress);
+        let err = import_file(
+            Path::new("nope-123.ply"),
+            "nope",
+            &ImportOptions::default(),
+            &progress,
+        );
         assert!(err.is_err());
     }
 }

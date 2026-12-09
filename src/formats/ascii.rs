@@ -23,11 +23,14 @@ pub enum AsciiColumn {
     Intensity,
     Scalar,
     Classification,
+    /// A point attribute stored by PointForge but not mapped to one of the
+    /// roles above (return number, GPS time, a lone colour channel).
+    Attribute,
     Ignore,
 }
 
 impl AsciiColumn {
-    pub const ALL: [AsciiColumn; 10] = [
+    pub const ALL: [AsciiColumn; 11] = [
         AsciiColumn::X,
         AsciiColumn::Y,
         AsciiColumn::Z,
@@ -37,6 +40,7 @@ impl AsciiColumn {
         AsciiColumn::Intensity,
         AsciiColumn::Scalar,
         AsciiColumn::Classification,
+        AsciiColumn::Attribute,
         AsciiColumn::Ignore,
     ];
 
@@ -50,6 +54,9 @@ impl AsciiColumn {
             AsciiColumn::B => "Blue",
             AsciiColumn::Intensity => "Intensity",
             AsciiColumn::Scalar => "Scalar",
+            // A plain attribute slot: kept by the importer, never exposed as
+            // a scalar field or a colour.
+            AsciiColumn::Attribute => "Attribute",
             AsciiColumn::Classification => "Class",
             AsciiColumn::Ignore => "Ignore",
         }
@@ -150,9 +157,17 @@ fn default_mapping(n: usize) -> Vec<AsciiColumn> {
             out[5] = AsciiColumn::B;
             out[6] = AsciiColumn::Intensity;
         }
+        // Any other layout: intensity first, then the CSV export column
+        // order (Intensity, Classification), then everything else as plain
+        // attributes. This keeps every column of a PointForge CSV export in
+        // the right place when the header cannot be read.
         _ => {
-            if n > 3 {
-                out[3] = AsciiColumn::Intensity;
+            for (slot, column) in out.iter_mut().skip(3).enumerate() {
+                *column = match slot {
+                    0 => AsciiColumn::Intensity,
+                    1 => AsciiColumn::Classification,
+                    _ => AsciiColumn::Attribute,
+                };
             }
         }
     }
@@ -176,7 +191,9 @@ fn mapping_from_header(names: &[String]) -> Vec<AsciiColumn> {
                 "b" | "blue" => AsciiColumn::B,
                 "i" | "intensity" | "reflectance" => AsciiColumn::Intensity,
                 "c" | "class" | "classification" => AsciiColumn::Classification,
-                "scalar" | "value" | "gpstime" | "gps" | "time" | "return" => AsciiColumn::Scalar,
+                "return" | "return number" | "return_number" | "number of returns"
+                | "number_of_returns" => AsciiColumn::Attribute,
+                "scalar" | "value" | "gpstime" | "gps" | "time" => AsciiColumn::Scalar,
                 _ => AsciiColumn::Ignore,
             }
         })
@@ -189,6 +206,10 @@ pub fn sniff(path: &Path) -> Result<AsciiPreview> {
     let mut reader = BufReader::new(file);
     let mut line = String::new();
     let mut preview = AsciiPreview::default();
+    preview.delimiter = b" "[0];
+    // The sample may end before any data row is seen (header-only previews),
+    // so the delimiter is guessed from the same lines the sample shows.
+    let mut guessed = false;
     let mut seen_any = false;
     while preview.sample.len() < 20 {
         line.clear();
@@ -203,8 +224,9 @@ pub fn sniff(path: &Path) -> Result<AsciiPreview> {
             continue;
         }
 
-        if !seen_any {
+        if !seen_any && !guessed {
             preview.delimiter = guess_delimiter(trimmed);
+            guessed = true;
         }
         let fields: Vec<String> = split(trimmed, preview.delimiter)
             .into_iter()
@@ -235,12 +257,19 @@ pub fn sniff(path: &Path) -> Result<AsciiPreview> {
             let xyz = [AsciiColumn::X, AsciiColumn::Y, AsciiColumn::Z]
                 .iter()
                 .all(|wanted| guess.contains(wanted));
-            if xyz { guess } else { default_mapping(preview.columns) }
+            if xyz {
+                guess
+            } else {
+                default_mapping(preview.columns)
+            }
         }
         _ => default_mapping(preview.columns),
     };
     if preview.columns == 0 {
-        return Err(Error::Csv(format!("{} contains no data rows", path.display())));
+        return Err(Error::Csv(format!(
+            "{} contains no data rows",
+            path.display()
+        )));
     }
     if let Ok(meta) = std::fs::metadata(path) {
         let avg_line = (preview
@@ -249,7 +278,7 @@ pub fn sniff(path: &Path) -> Result<AsciiPreview> {
             .map(|r| r.join(" ").len() + 1)
             .sum::<usize>()
             / preview.sample.len().max(1))
-            .max(1);
+        .max(1);
         preview.total_lines_hint = Some((meta.len() as usize / avg_line).max(1));
     }
     Ok(preview)
@@ -308,10 +337,7 @@ pub fn read(path: &Path, opts: &AsciiOptions) -> Result<(CloudData, Option<Scala
             break;
         }
         let trimmed = line.trim();
-        if trimmed.is_empty()
-            || trimmed.starts_with("#")
-            || trimmed.starts_with("//")
-        {
+        if trimmed.is_empty() || trimmed.starts_with("#") || trimmed.starts_with("//") {
             continue;
         }
         if !skipped_header {
@@ -319,9 +345,10 @@ pub fn read(path: &Path, opts: &AsciiOptions) -> Result<(CloudData, Option<Scala
             continue;
         }
         if let Some(limit) = opts.limit
-            && data.len() >= limit {
-                break;
-            }
+            && data.len() >= limit
+        {
+            break;
+        }
         let fields = split(trimmed, opts.delimiter);
         if fields.len() <= max_col {
             bad_rows += 1;
@@ -340,7 +367,19 @@ pub fn read(path: &Path, opts: &AsciiOptions) -> Result<(CloudData, Option<Scala
             let (r, g, b) = (ir.unwrap_or(0), ig.unwrap_or(0), ib.unwrap_or(0));
             let to_u8 = |v: Option<f64>| -> u8 {
                 let v = v.unwrap_or(128.0);
-                let v = if opts.float_colors || v <= 1.0 { v * 255.0 } else { v };
+                // An explicit R/G/B mapping means 0..255 bytes; only an
+                // unstyled file gets the range guess.
+                let explicit = opts
+                    .columns
+                    .iter()
+                    .any(|c| matches!(c, AsciiColumn::R | AsciiColumn::G | AsciiColumn::B));
+                let v = if explicit || opts.float_colors {
+                    v
+                } else if v <= 1.0 {
+                    v * 255.0
+                } else {
+                    v
+                };
                 v.clamp(0.0, 255.0).round() as u8
             };
             colors.push([
@@ -434,7 +473,10 @@ mod tests {
         assert_eq!(pv.delimiter, b";"[0]);
         assert_eq!(pv.columns, 3);
         assert!(pv.header.is_some());
-        assert_eq!(pv.guess, vec![AsciiColumn::X, AsciiColumn::Y, AsciiColumn::Z]);
+        assert_eq!(
+            pv.guess,
+            vec![AsciiColumn::X, AsciiColumn::Y, AsciiColumn::Z]
+        );
     }
 
     #[test]

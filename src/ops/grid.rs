@@ -16,7 +16,11 @@ pub struct SpatialGrid {
 
 impl SpatialGrid {
     pub fn new(data: &CloudData, cell: f64) -> Self {
-        let cell = if cell.is_finite() && cell > 0.0 { cell } else { 1.0 };
+        let cell = if cell.is_finite() && cell > 0.0 {
+            cell
+        } else {
+            1.0
+        };
         let mut buckets: HashMap<(i64, i64, i64), Vec<u32>> =
             HashMap::with_capacity(data.len() / 4 + 1);
         for i in 0..data.len() {
@@ -26,7 +30,11 @@ impl SpatialGrid {
             }
             buckets.entry(cell_of(p, cell)).or_default().push(i as u32);
         }
-        Self { cell, buckets, points: (0..data.len()).map(|i| data.point(i)).collect() }
+        Self {
+            cell,
+            buckets,
+            points: (0..data.len()).map(|i| data.point(i)).collect(),
+        }
     }
 
     pub fn cell_size(&self) -> f64 {
@@ -35,14 +43,22 @@ impl SpatialGrid {
 
     /// Rebuilds the bucket layout with a new cell size.
     pub fn with_cell_size(&self, cell: f64) -> Self {
-        let cell = if cell.is_finite() && cell > 0.0 { cell } else { self.cell };
+        let cell = if cell.is_finite() && cell > 0.0 {
+            cell
+        } else {
+            self.cell
+        };
         let mut buckets: HashMap<(i64, i64, i64), Vec<u32>> = HashMap::new();
         for (i, p) in self.points.iter().enumerate() {
             if p.iter().all(|v| v.is_finite()) {
                 buckets.entry(cell_of(*p, cell)).or_default().push(i as u32);
             }
         }
-        Self { cell, buckets, points: self.points.clone() }
+        Self {
+            cell,
+            buckets,
+            points: self.points.clone(),
+        }
     }
 
     /// Indices of all points within `radius` of `p` (excluding `skip`).
@@ -76,7 +92,10 @@ impl SpatialGrid {
 
     /// Distances to the `k` nearest neighbours, ascending (the point itself excluded).
     pub fn knn_distances(&self, p: [f64; 3], k: usize, skip: u32) -> Vec<f64> {
-        self.knn_with_index(p, k, skip).into_iter().map(|(d, _)| d).collect()
+        self.knn_with_index(p, k, skip)
+            .into_iter()
+            .map(|(d, _)| d)
+            .collect()
     }
 
     /// Exact k-nearest search (the point itself excluded).
@@ -122,7 +141,9 @@ impl SpatialGrid {
                                 continue;
                             }
                             let q = self.points[i as usize];
-                            let d2 = (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) + (q[2] - p[2]).powi(2);
+                            let d2 = (q[0] - p[0]).powi(2)
+                                + (q[1] - p[1]).powi(2)
+                                + (q[2] - p[2]).powi(2);
                             if d2 <= r2 {
                                 found.push((d2, i));
                             }
@@ -180,7 +201,9 @@ impl SpatialGrid {
                                 continue;
                             }
                             let q = self.points[j as usize];
-                            let d2 = (q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2) + (q[2] - p[2]).powi(2);
+                            let d2 = (q[0] - p[0]).powi(2)
+                                + (q[1] - p[1]).powi(2)
+                                + (q[2] - p[2]).powi(2);
                             if d2 <= r2 {
                                 hit += 1;
                             }
@@ -254,7 +277,11 @@ mod tests {
         // A gentle 3D arc so every distance is distinct.
         let mut d = CloudData::new();
         for i in 0..400u32 {
-            d.push_point([i as f64 * 0.1, (i as f64 * 0.07).sin(), (i as f64 * 0.05).cos()]);
+            d.push_point([
+                i as f64 * 0.1,
+                (i as f64 * 0.07).sin(),
+                (i as f64 * 0.05).cos(),
+            ]);
         }
         let g = SpatialGrid::new(&d, 1.0);
         let q = [5.0, 0.0, 0.5];

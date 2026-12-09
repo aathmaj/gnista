@@ -1,7 +1,7 @@
 //! CSV export for interoperability with spreadsheets and other tools.
 
-use std::fs::File;
 use std::fmt::Write as _;
+use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::Path;
 

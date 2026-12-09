@@ -115,7 +115,8 @@ pub fn voxel_subsample(data: &CloudData, cell: f64, progress: &Progress) -> Resu
             (key.1 as f64 + 0.5) * cell,
             (key.2 as f64 + 0.5) * cell,
         ];
-        let d = (p[0] - centre[0]).powi(2) + (p[1] - centre[1]).powi(2) + (p[2] - centre[2]).powi(2);
+        let d =
+            (p[0] - centre[0]).powi(2) + (p[1] - centre[1]).powi(2) + (p[2] - centre[2]).powi(2);
         match best.get(&key) {
             Some((bd, _)) if *bd <= d => {}
             _ => {
@@ -130,7 +131,12 @@ pub fn voxel_subsample(data: &CloudData, cell: f64, progress: &Progress) -> Resu
 }
 
 /// Deterministic SplitMix64-based random subsampling.
-pub fn random_subsample(data: &CloudData, keep_fraction: f64, seed: u64, progress: &Progress) -> Result<Vec<u32>> {
+pub fn random_subsample(
+    data: &CloudData,
+    keep_fraction: f64,
+    seed: u64,
+    progress: &Progress,
+) -> Result<Vec<u32>> {
     ok_len(data.len())?;
     if !(keep_fraction > 0.0 && keep_fraction <= 1.0) {
         return Err(Error::invalid("the kept fraction must be in (0, 1]"));
@@ -143,7 +149,9 @@ pub fn random_subsample(data: &CloudData, keep_fraction: f64, seed: u64, progres
     progress.set_done(data.len() as u64);
     progress.check()?;
     if keep.is_empty() {
-        return Err(Error::invalid("the fraction kept too few points, nothing to display"));
+        return Err(Error::invalid(
+            "the fraction kept too few points, nothing to display",
+        ));
     }
     Ok(keep)
 }
@@ -157,7 +165,12 @@ fn splitmix64(mut x: u64) -> u64 {
 }
 
 /// Mean distance to the `k` nearest neighbours for every point.
-pub fn mean_knn_distances(data: &CloudData, k: usize, cell: f64, progress: &Progress) -> Result<Vec<f64>> {
+pub fn mean_knn_distances(
+    data: &CloudData,
+    k: usize,
+    cell: f64,
+    progress: &Progress,
+) -> Result<Vec<f64>> {
     ok_len(data.len())?;
     if !cell.is_finite() || cell <= 0.0 {
         return Err(Error::invalid("the grid cell size must be positive"));
@@ -198,7 +211,13 @@ pub fn suggest_cell(bounds_size: [f64; 3], n: usize, k: usize) -> f64 {
 }
 
 /// Statistical Outlier Removal. Returns the indices to keep.
-pub fn sor_filter(data: &CloudData, k: usize, std_ratio: f64, cell: f64, progress: &Progress) -> Result<Vec<u32>> {
+pub fn sor_filter(
+    data: &CloudData,
+    k: usize,
+    std_ratio: f64,
+    cell: f64,
+    progress: &Progress,
+) -> Result<Vec<u32>> {
     ok_len(data.len())?;
     let k = k.clamp(1, 128);
     let dist = mean_knn_distances(data, k, cell, progress)?;
@@ -221,7 +240,11 @@ pub fn sor_filter(data: &CloudData, k: usize, std_ratio: f64, cell: f64, progres
     let mad = dev[dev.len() / 2];
     let robust = median + std_ratio * 1.4826 * mad;
     let classic = mean + std_ratio * var.sqrt();
-    let threshold = if mad > 1e-12 && robust.is_finite() && robust > 0.0 { robust } else { classic };
+    let threshold = if mad > 1e-12 && robust.is_finite() && robust > 0.0 {
+        robust
+    } else {
+        classic
+    };
     let keep: Vec<u32> = (0..data.len() as u32)
         .filter(|i| {
             let d = dist[*i as usize];
@@ -232,7 +255,9 @@ pub fn sor_filter(data: &CloudData, k: usize, std_ratio: f64, cell: f64, progres
         .collect();
     progress.check()?;
     if keep.is_empty() {
-        return Err(Error::invalid("SOR removed every point, loosen the threshold"));
+        return Err(Error::invalid(
+            "SOR removed every point, loosen the threshold",
+        ));
     }
     Ok(keep)
 }
@@ -300,7 +325,11 @@ mod tests {
         let mut seen = std::collections::HashSet::new();
         for i in &keep {
             let p = d.point(*i as usize);
-            let key = ((p[0] / 10.0).floor() as i64, (p[1] / 10.0).floor() as i64, (p[2] / 10.0).floor() as i64);
+            let key = (
+                (p[0] / 10.0).floor() as i64,
+                (p[1] / 10.0).floor() as i64,
+                (p[2] / 10.0).floor() as i64,
+            );
             assert!(seen.insert(key), "duplicate cell kept");
         }
     }
@@ -334,7 +363,12 @@ mod tests {
         let outlier = d.len() as u32;
         d.push_point([5000.0, 5000.0, 5000.0]);
         let keep = sor_filter(&d, 8, 1.0, 0.1, &Progress::new(1)).unwrap();
-        assert!(!keep.contains(&outlier), "outlier survived SOR (kept {} of {})", keep.len(), d.len());
+        assert!(
+            !keep.contains(&outlier),
+            "outlier survived SOR (kept {} of {})",
+            keep.len(),
+            d.len()
+        );
         assert!(keep.len() > 180, "kept {}", keep.len());
     }
 

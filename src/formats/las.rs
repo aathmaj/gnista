@@ -38,7 +38,10 @@ pub fn read_info(path: &Path) -> Result<LasInfo> {
         point_format: format.to_u8().unwrap_or(0),
         has_color: format.has_color,
         has_gps_time: format.has_gps_time,
-        bounds: Some(Aabb::from_min_max([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z])),
+        bounds: Some(Aabb::from_min_max(
+            [b.min.x, b.min.y, b.min.z],
+            [b.max.x, b.max.y, b.max.z],
+        )),
         version: format!("1.{}", header.version().minor),
         is_compressed: path
             .extension()
@@ -95,7 +98,8 @@ pub fn read(path: &Path) -> Result<(CloudData, ClassTable, bool)> {
         returns.extend(n.number_of_returns());
         if has_color {
             if let Some(rgb) = n.rgb() {
-                colors.extend(rgb.map(|(r, g, b)| [(r >> 8) as u8, (g >> 8) as u8, (b >> 8) as u8]));
+                colors
+                    .extend(rgb.map(|(r, g, b)| [(r >> 8) as u8, (g >> 8) as u8, (b >> 8) as u8]));
             } else {
                 colors.extend(std::iter::repeat_n([128u8, 128, 128], got as usize));
             }
@@ -188,13 +192,26 @@ fn write_inner(path: &Path, data: &CloudData) -> las::Result<()> {
     let mut scales = [0.0f64; 3];
     let mut offsets = [0.0f64; 3];
     for axis in 0..3 {
-        offsets[axis] = if bounds.is_empty() { 0.0 } else { bounds.min[axis] };
+        offsets[axis] = if bounds.is_empty() {
+            0.0
+        } else {
+            bounds.min[axis]
+        };
         scales[axis] = 0.001;
     }
     builder.transforms = Vector {
-        x: Transform { scale: scales[0], offset: offsets[0] },
-        y: Transform { scale: scales[1], offset: offsets[1] },
-        z: Transform { scale: scales[2], offset: offsets[2] },
+        x: Transform {
+            scale: scales[0],
+            offset: offsets[0],
+        },
+        y: Transform {
+            scale: scales[1],
+            offset: offsets[1],
+        },
+        z: Transform {
+            scale: scales[2],
+            offset: offsets[2],
+        },
     };
     let header = builder.into_header()?;
 
@@ -217,10 +234,11 @@ fn write_inner(path: &Path, data: &CloudData) -> las::Result<()> {
                 });
             }
             if let Some(c) = &data.classification {
-                p.classification = las::point::Classification::new(c[i]).unwrap_or_else(|_| match c[i] {
-                    12 => las::point::Classification::RoadSurface,
-                    other => las::point::Classification::UserDefinable(other),
-                });
+                p.classification =
+                    las::point::Classification::new(c[i]).unwrap_or_else(|_| match c[i] {
+                        12 => las::point::Classification::RoadSurface,
+                        other => las::point::Classification::UserDefinable(other),
+                    });
             }
             if let Some(c) = &data.return_number {
                 p.return_number = c[i].clamp(1, 15);

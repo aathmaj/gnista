@@ -48,7 +48,14 @@ pub struct Segment {
 impl Segment {
     pub fn new(from: [f64; 3], to: [f64; 3]) -> Self {
         let d = sub(to, from);
-        Self { from, to, length: norm(d), dx: d[0], dy: d[1], dz: d[2] }
+        Self {
+            from,
+            to,
+            length: norm(d),
+            dx: d[0],
+            dy: d[1],
+            dz: d[2],
+        }
     }
 
     pub fn summary(&self) -> String {
@@ -86,7 +93,13 @@ impl Angle {
             u[2] * v[0] - u[0] * v[2],
             u[0] * v[1] - u[1] * v[0],
         ];
-        Self { a, vertex, b, degrees, area: norm(c) * 0.5 }
+        Self {
+            a,
+            vertex,
+            b,
+            degrees,
+            area: norm(c) * 0.5,
+        }
     }
 
     pub fn summary(&self) -> String {

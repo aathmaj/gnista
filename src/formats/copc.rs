@@ -77,7 +77,11 @@ pub fn read_cloud(
         classes.push(u8::from(p.classification));
         if has_color {
             let c = p.color.unwrap_or_default();
-            colors.push([(c.red >> 8) as u8, (c.green >> 8) as u8, (c.blue >> 8) as u8]);
+            colors.push([
+                (c.red >> 8) as u8,
+                (c.green >> 8) as u8,
+                (c.blue >> 8) as u8,
+            ]);
         }
         if data.len() >= max_allowed {
             break;
@@ -85,7 +89,10 @@ pub fn read_cloud(
     }
 
     if data.is_empty() {
-        return Err(Error::Copc(format!("{} contains no readable points", path.display())));
+        return Err(Error::Copc(format!(
+            "{} contains no readable points",
+            path.display()
+        )));
     }
     if has_color && colors.len() == data.len() {
         data.rgb = Some(colors);

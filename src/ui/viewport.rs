@@ -17,14 +17,14 @@ use std::sync::{Arc, Mutex};
 
 use egui::epaint::Shape;
 use egui::{Color32, Pos2, Rect, Response, Sense, Stroke, Ui};
-use epaint::PaintCallbackInfo;
 use egui_wgpu::{CallbackResources, CallbackTrait, RenderState, ScreenDescriptor};
+use epaint::PaintCallbackInfo;
 
-use crate::cloud::{Cloud, ColoringData, ColorMap, RenderColorSpec};
+use crate::cloud::{Cloud, ColorMap, ColoringData, RenderColorSpec};
 use crate::octree::node::FlatNode;
 use crate::project::{MeasureTool, Project};
-use crate::render::renderer::{plan_frame, FramePlan, GpuPoint, UploadedCloud, VERTEX_BYTES};
-use crate::render::{point_clip, PointRenderer, ViewSettings};
+use crate::render::renderer::{FramePlan, GpuPoint, UploadedCloud, VERTEX_BYTES, plan_frame};
+use crate::render::{PointRenderer, ViewSettings, point_clip};
 
 /// A cloud converted to GPU-ready colours.
 ///
@@ -42,7 +42,9 @@ pub struct PackedCloud {
 
 impl PackedCloud {
     pub fn matches(&self, cloud: &Cloud, spec: &RenderColorSpec) -> bool {
-        self.revision == cloud.revision && &self.spec == spec && self.positions.len() == cloud.data.len()
+        self.revision == cloud.revision
+            && &self.spec == spec
+            && self.positions.len() == cloud.data.len()
     }
 
     pub fn to_snapshot(&self, id: u64) -> CloudSnapshot {
@@ -100,7 +102,10 @@ pub struct RendererSlot {
 
 impl Default for RendererSlot {
     fn default() -> Self {
-        Self { renderer: Box::new(None), uploads: Vec::new() }
+        Self {
+            renderer: Box::new(None),
+            uploads: Vec::new(),
+        }
     }
 }
 
@@ -162,7 +167,9 @@ pub struct PlanSlot {
 
 impl Default for PlanSlot {
     fn default() -> Self {
-        Self { plan: Mutex::new(None) }
+        Self {
+            plan: Mutex::new(None),
+        }
     }
 }
 
@@ -171,7 +178,10 @@ fn uploaded_cloud(cloud: &CloudSnapshot) -> UploadedCloud {
     let n = cloud.positions.len().min(cloud.colors.len());
     let mut data = Vec::with_capacity(n);
     for i in 0..n {
-        data.push(GpuPoint { pos: cloud.positions[i], color: cloud.colors[i] });
+        data.push(GpuPoint {
+            pos: cloud.positions[i],
+            color: cloud.colors[i],
+        });
     }
     UploadedCloud::from_parts(cloud.id, cloud.origin, data, Vec::new())
 }
@@ -202,9 +212,10 @@ impl CallbackTrait for ViewportCallback {
         // A fresh point budget may require a new renderer (the cache cannot grow
         // past the budget it was created with).
         if let Some(current) = slot.renderer.as_ref()
-            && current.budget() != budget {
-                *slot.renderer = None;
-            }
+            && current.budget() != budget
+        {
+            *slot.renderer = None;
+        }
         let renderer = slot.get_or_create(device, queue, snapshot.target_format, budget);
         renderer.set_budget(budget);
         // Plan against a copy of the LRU so the real cache keeps its access
@@ -251,7 +262,12 @@ impl CallbackTrait for ViewportCallback {
         Vec::new()
     }
 
-    fn paint(&self, info: PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &CallbackResources) {
+    fn paint(
+        &self,
+        info: PaintCallbackInfo,
+        pass: &mut wgpu::RenderPass<'static>,
+        resources: &CallbackResources,
+    ) {
         let Some(slot) = resources.get::<RendererSlot>() else {
             return;
         };
@@ -277,8 +293,18 @@ impl CallbackTrait for ViewportCallback {
         };
         let clouds = slot.uploads_static();
         let pixels = info.viewport_in_pixels();
-        let size = [pixels.width_px.max(1) as u32, pixels.height_px.max(1) as u32];
-        renderer.render_into(pass, size, plan, &self.snapshot.camera, &self.snapshot.view, clouds);
+        let size = [
+            pixels.width_px.max(1) as u32,
+            pixels.height_px.max(1) as u32,
+        ];
+        renderer.render_into(
+            pass,
+            size,
+            plan,
+            &self.snapshot.camera,
+            &self.snapshot.view,
+            clouds,
+        );
     }
 }
 
@@ -292,13 +318,27 @@ fn callback_id(snapshot: &Arc<ViewSnapshot>) -> u64 {
 }
 
 /// Point cloud to GPU colouring, one RGBA per point.
-pub fn colors_for(cloud: &Cloud, coloring: &ColoringData, spec: &RenderColorSpec, n: usize) -> Vec<[u8; 4]> {
+pub fn colors_for(
+    cloud: &Cloud,
+    coloring: &ColoringData,
+    spec: &RenderColorSpec,
+    n: usize,
+) -> Vec<[u8; 4]> {
     let mut out = vec![[200u8, 200, 200, 255]; n];
     match spec {
         RenderColorSpec::Classification { .. } => {
             for i in 0..n {
-                let code = cloud.data.classification.as_ref().and_then(|c| c.get(i).copied()).unwrap_or(0);
-                out[i] = coloring.class_lut.get(code as usize).copied().unwrap_or([200, 200, 200, 255]);
+                let code = cloud
+                    .data
+                    .classification
+                    .as_ref()
+                    .and_then(|c| c.get(i).copied())
+                    .unwrap_or(0);
+                out[i] = coloring
+                    .class_lut
+                    .get(code as usize)
+                    .copied()
+                    .unwrap_or([200, 200, 200, 255]);
             }
         }
         RenderColorSpec::Scalar { map, .. } => {
@@ -310,7 +350,12 @@ pub fn colors_for(cloud: &Cloud, coloring: &ColoringData, spec: &RenderColorSpec
         _ => {
             for i in 0..n {
                 let packed = coloring.colors.get(i).copied().unwrap_or(0x00C8C8C8);
-                out[i] = [(packed & 0xff) as u8, ((packed >> 8) & 0xff) as u8, ((packed >> 16) & 0xff) as u8, 255];
+                out[i] = [
+                    (packed & 0xff) as u8,
+                    ((packed >> 8) & 0xff) as u8,
+                    ((packed >> 16) & 0xff) as u8,
+                    255,
+                ];
             }
         }
     }
@@ -372,7 +417,9 @@ pub fn snapshot(
         }
         let spec = project.color_spec(id).unwrap_or(RenderColorSpec::Rgb);
         // Repack only when the geometry revision or the colour spec changed.
-        let hit = cache.iter().position(|(cid, p)| *cid == id && p.matches(&scene.cloud, &spec));
+        let hit = cache
+            .iter()
+            .position(|(cid, p)| *cid == id && p.matches(&scene.cloud, &spec));
         let packed = match hit {
             Some(i) => {
                 let packed = cache[i].1.clone();
@@ -437,8 +484,10 @@ impl Viewport {
         render_state: Option<&RenderState>,
     ) -> Response {
         let size = ui.available_size_before_wrap();
-        let (rect, response) = ui.allocate_exact_size(size.max(egui::vec2(1.0, 1.0)), Sense::click_and_drag());
-        ui.painter().rect_filled(rect, 0.0, crate::ui::theme::VIEWPORT_BG);
+        let (rect, response) =
+            ui.allocate_exact_size(size.max(egui::vec2(1.0, 1.0)), Sense::click_and_drag());
+        ui.painter()
+            .rect_filled(rect, 0.0, crate::ui::theme::VIEWPORT_BG);
 
         self.navigate(ui, &response, project);
         self.pick_and_select(ui, &response, rect, project);
@@ -458,13 +507,19 @@ impl Viewport {
             // Shift is reserved for the selection gesture.
             return;
         }
-        if response.dragged_by(egui::PointerButton::Middle) || (response.dragged_by(egui::PointerButton::Primary) && modifiers.alt) {
+        if response.dragged_by(egui::PointerButton::Middle)
+            || (response.dragged_by(egui::PointerButton::Primary) && modifiers.alt)
+        {
             let scale = project.camera.distance.max(1e-6) * 0.0015;
-            project.camera.pan(-drag.x as f64 * scale, drag.y as f64 * scale);
+            project
+                .camera
+                .pan(-drag.x as f64 * scale, drag.y as f64 * scale);
         } else if response.dragged_by(egui::PointerButton::Secondary)
             || (response.dragged_by(egui::PointerButton::Primary) && self.measure_tool.is_none())
         {
-            project.camera.orbit(-drag.x as f64 * 0.008, -drag.y as f64 * 0.008);
+            project
+                .camera
+                .orbit(-drag.x as f64 * 0.008, -drag.y as f64 * 0.008);
         }
         if response.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
@@ -474,7 +529,13 @@ impl Viewport {
         }
     }
 
-    fn pick_and_select(&mut self, ui: &mut Ui, response: &Response, rect: Rect, project: &mut Project) {
+    fn pick_and_select(
+        &mut self,
+        ui: &mut Ui,
+        response: &Response,
+        rect: Rect,
+        project: &mut Project,
+    ) {
         let Some(pointer) = response.hover_pos() else {
             return;
         };
@@ -483,13 +544,16 @@ impl Viewport {
         if let Some(hit) = pick_point(project, viewport, local) {
             project.cursor = Some(hit);
         }
-        if self.measure_tool.is_some() && response.clicked()
-            && let Some(p) = project.cursor {
-                self.push_measure(project, p);
-            }
+        if self.measure_tool.is_some()
+            && response.clicked()
+            && let Some(p) = project.cursor
+        {
+            self.push_measure(project, p);
+        }
         // Shift + primary drag is the selection gesture (lasso or box); plain
         // primary drag orbits, so selection never fights navigation.
-        let selecting = ui.input(|i| i.modifiers.shift) && response.dragged_by(egui::PointerButton::Primary);
+        let selecting =
+            ui.input(|i| i.modifiers.shift) && response.dragged_by(egui::PointerButton::Primary);
         if selecting {
             if self.drag.is_empty() {
                 let start = ui.input(|i| i.pointer.press_origin()).unwrap_or(pointer);
@@ -546,7 +610,13 @@ impl Viewport {
                 painter.line_segment([a, b], stroke);
                 painter.circle_filled(a, 2.5, Color32::WHITE);
                 painter.circle_filled(b, 2.5, Color32::WHITE);
-                painter.text((a + b.to_vec2()) / 2.0, egui::Align2::CENTER_BOTTOM, format!("{:.3}", seg.length), egui::FontId::monospace(11.0), Color32::WHITE);
+                painter.text(
+                    (a + b.to_vec2()) / 2.0,
+                    egui::Align2::CENTER_BOTTOM,
+                    format!("{:.3}", seg.length),
+                    egui::FontId::monospace(11.0),
+                    Color32::WHITE,
+                );
             }
         }
         for line in &project.measurements.polylines {
@@ -557,10 +627,20 @@ impl Viewport {
             }
         }
         for angle in &project.measurements.angles {
-            if let (Some(a), Some(v), Some(b)) = (to_screen(angle.a), to_screen(angle.vertex), to_screen(angle.b)) {
+            if let (Some(a), Some(v), Some(b)) = (
+                to_screen(angle.a),
+                to_screen(angle.vertex),
+                to_screen(angle.b),
+            ) {
                 painter.line_segment([v, a], Stroke::new(1.2, crate::ui::theme::SUCCESS));
                 painter.line_segment([v, b], Stroke::new(1.2, crate::ui::theme::SUCCESS));
-                painter.text(v, egui::Align2::CENTER_TOP, format!("{:.2} deg", angle.degrees), egui::FontId::monospace(11.0), Color32::WHITE);
+                painter.text(
+                    v,
+                    egui::Align2::CENTER_TOP,
+                    format!("{:.2} deg", angle.degrees),
+                    egui::FontId::monospace(11.0),
+                    Color32::WHITE,
+                );
             }
         }
         for p in &project.measurements.pending {
@@ -569,16 +649,26 @@ impl Viewport {
             }
         }
         if self.drag.len() > 1 {
-            painter.add(Shape::line(self.drag.clone(), Stroke::new(1.5, crate::ui::theme::ACCENT)));
+            painter.add(Shape::line(
+                self.drag.clone(),
+                Stroke::new(1.5, crate::ui::theme::ACCENT),
+            ));
         }
         if let Some(cursor) = project.cursor
-            && let Some(s) = to_screen(cursor) {
-                painter.circle_stroke(s, 5.0, Stroke::new(1.0, Color32::WHITE));
-            }
+            && let Some(s) = to_screen(cursor)
+        {
+            painter.circle_stroke(s, 5.0, Stroke::new(1.0, Color32::WHITE));
+        }
         draw_axis_gizmo(&painter, rect, &project.camera);
     }
 
-    fn push_callback(&mut self, ui: &mut Ui, rect: Rect, project: &Project, render_state: Option<&RenderState>) {
+    fn push_callback(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        project: &Project,
+        render_state: Option<&RenderState>,
+    ) {
         let Some(render_state) = render_state else {
             return;
         };
@@ -594,13 +684,19 @@ impl Viewport {
             }
         }
         let viewport = [rect.width().max(1.0), rect.height().max(1.0)];
-        let snapshot = Arc::new(snapshot(project, &mut self.cache, viewport, render_state.target_format));
+        let snapshot = Arc::new(snapshot(
+            project,
+            &mut self.cache,
+            viewport,
+            render_state.target_format,
+        ));
         let callback = ViewportCallback {
             snapshot,
             stats: Arc::clone(&self.stats),
             plan: Arc::clone(&self.plan_slot),
         };
-        ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, callback));
+        ui.painter()
+            .add(egui_wgpu::Callback::new_paint_callback(rect, callback));
     }
 }
 
@@ -622,7 +718,9 @@ pub fn pick_point(project: &Project, viewport: [f32; 2], cursor: [f32; 2]) -> Op
             if !point_clip(&project.view, &p) {
                 continue;
             }
-            if let Some((px, py, _)) = crate::render::projection::project_point(&project.camera, viewport, p) {
+            if let Some((px, py, _)) =
+                crate::render::projection::project_point(&project.camera, viewport, p)
+            {
                 let d = (px - cursor[0]).powi(2) + (py - cursor[1]).powi(2);
                 if d < best_d {
                     best_d = d;
@@ -637,7 +735,9 @@ pub fn pick_point(project: &Project, viewport: [f32; 2], cursor: [f32; 2]) -> Op
         let hi = (centre + stride + 1).min(data.len());
         for i in lo..hi {
             let p = [data.x[i], data.y[i], data.z[i]];
-            if let Some((px, py, depth)) = crate::render::projection::project_point(&project.camera, viewport, p) {
+            if let Some((px, py, depth)) =
+                crate::render::projection::project_point(&project.camera, viewport, p)
+            {
                 let d = (px - cursor[0]).powi(2) + (py - cursor[1]).powi(2);
                 if best.as_ref().map(|(bd, _)| d < *bd as f32).unwrap_or(true) {
                     let _ = depth;
@@ -653,12 +753,21 @@ pub fn pick_point(project: &Project, viewport: [f32; 2], cursor: [f32; 2]) -> Op
 }
 
 /// Selects every point whose screen projection falls inside `polygon`.
-pub fn apply_selection(project: &mut Project, viewport: [f32; 2], polygon: &[[f32; 2]], mode: SelectMode) {
+pub fn apply_selection(
+    project: &mut Project,
+    viewport: [f32; 2],
+    polygon: &[[f32; 2]],
+    mode: SelectMode,
+) {
     if polygon.len() < 3 {
         return;
     }
     let ids = project.tree.selected_ids();
-    let ids = if ids.is_empty() { project.tree.ids() } else { ids };
+    let ids = if ids.is_empty() {
+        project.tree.ids()
+    } else {
+        ids
+    };
     let mut total = 0;
     for id in ids {
         let Some(scene) = project.scene(id) else {
@@ -671,14 +780,22 @@ pub fn apply_selection(project: &mut Project, viewport: [f32; 2], polygon: &[[f3
             if !point_clip(&project.view, &p) {
                 continue;
             }
-            if let Some((px, py, _)) = crate::render::projection::project_point(&project.camera, viewport, p) {
+            if let Some((px, py, _)) =
+                crate::render::projection::project_point(&project.camera, viewport, p)
+            {
                 mask[i] = match mode {
                     SelectMode::Lasso => point_in_polygon([px, py], polygon),
                     SelectMode::Box => {
                         let min_x = polygon.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
-                        let max_x = polygon.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+                        let max_x = polygon
+                            .iter()
+                            .map(|p| p[0])
+                            .fold(f32::NEG_INFINITY, f32::max);
                         let min_y = polygon.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
-                        let max_y = polygon.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+                        let max_y = polygon
+                            .iter()
+                            .map(|p| p[1])
+                            .fold(f32::NEG_INFINITY, f32::max);
                         px >= min_x && px <= max_x && py >= min_y && py <= max_y
                     }
                 };
@@ -713,7 +830,13 @@ fn draw_axis_gizmo(painter: &egui::Painter, rect: Rect, camera: &crate::render::
         let tip = origin + egui::vec2(sx, -sy) * 30.0;
         painter.line_segment([origin, tip], Stroke::new(2.0, color));
         painter.circle_filled(tip, 7.0, color);
-        painter.text(tip, egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(10.0), Color32::BLACK);
+        painter.text(
+            tip,
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::proportional(10.0),
+            Color32::BLACK,
+        );
     }
 }
 
@@ -756,7 +879,16 @@ mod tests {
     #[test]
     fn convex_concave_polygon() {
         // A U shape: the notch between the arms is outside.
-        let u = [[0.0, 0.0], [2.0, 0.0], [2.0, 6.0], [4.0, 6.0], [4.0, 0.0], [6.0, 0.0], [6.0, 8.0], [0.0, 8.0]];
+        let u = [
+            [0.0, 0.0],
+            [2.0, 0.0],
+            [2.0, 6.0],
+            [4.0, 6.0],
+            [4.0, 0.0],
+            [6.0, 0.0],
+            [6.0, 8.0],
+            [0.0, 8.0],
+        ];
         assert!(point_in_polygon([1.0, 4.0], &u));
         assert!(point_in_polygon([5.0, 4.0], &u));
         assert!(!point_in_polygon([3.0, 4.0], &u));

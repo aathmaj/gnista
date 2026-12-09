@@ -32,12 +32,18 @@ pub fn delete_selection(project: &mut Project, id: u64) -> usize {
     crate::ops::selection::delete_points(&mut after, &indices);
     after.meta.name = format!("{} (cut {})", cloud.meta.name, indices.len());
     after.touch();
-    let cmd = crate::ops::history::ReplaceCloudData { before: cloud, after };
+    let cmd = crate::ops::history::ReplaceCloudData {
+        before: cloud,
+        after,
+    };
     let mut boxed: Box<dyn Command + Send> = Box::new(cmd);
     boxed.redo(&mut project.tree);
     project.history.push(boxed);
     project.sync_scenes();
-    project.log(LogLevel::Info, format!("Removed {} points from cloud #{id}", indices.len()));
+    project.log(
+        LogLevel::Info,
+        format!("Removed {} points from cloud #{id}", indices.len()),
+    );
     indices.len()
 }
 
@@ -51,12 +57,13 @@ pub fn set_selection(project: &mut Project, id: u64, indices: &[u32]) {
     let mut mask = crate::ops::selection::indices_to_mask(indices, n);
     let current = project.tree.cloud(id).and_then(|c| c.selection.clone());
     if let Some(mut old) = current
-        && old.len() == mask.len() {
-            for (o, new) in old.iter_mut().zip(mask.iter()) {
-                *o |= *new;
-            }
-            mask = old;
+        && old.len() == mask.len()
+    {
+        for (o, new) in old.iter_mut().zip(mask.iter()) {
+            *o |= *new;
         }
+        mask = old;
+    }
     if let Some(cloud) = project.tree.cloud_mut(id) {
         cloud.selection = Some(mask);
     }
@@ -87,20 +94,24 @@ pub fn clear_selection(project: &mut Project) {
 /// Assigns an ASPRS class code to the selected points.
 pub fn assign_class(project: &mut Project, id: u64, code: u8) {
     let mut done = false;
-    let applied = crate::ops::history::push_edit(&mut project.history, &mut project.tree, id, |cloud| {
-        let Some(mask) = cloud.selection.clone() else {
-            return false;
-        };
-        let indices = crate::ops::selection::mask_to_indices(&mask);
-        if indices.is_empty() {
-            return false;
-        }
-        crate::ops::selection::assign_class(cloud, &indices, code);
-        done = true;
-        true
-    });
+    let applied =
+        crate::ops::history::push_edit(&mut project.history, &mut project.tree, id, |cloud| {
+            let Some(mask) = cloud.selection.clone() else {
+                return false;
+            };
+            let indices = crate::ops::selection::mask_to_indices(&mask);
+            if indices.is_empty() {
+                return false;
+            }
+            crate::ops::selection::assign_class(cloud, &indices, code);
+            done = true;
+            true
+        });
     if applied && done {
-        project.log(LogLevel::Info, format!("Class {code} assigned in cloud #{id}"));
+        project.log(
+            LogLevel::Info,
+            format!("Class {code} assigned in cloud #{id}"),
+        );
         project.touch_cloud(id);
     }
     project.sync_scenes();
@@ -116,7 +127,9 @@ pub fn add_cloud(project: &mut Project, cloud: Cloud, spec: RenderColorSpec) -> 
     cmd.redo(&mut project.tree);
     let voxel = project.voxel_points;
     project.scenes.retain(|s| s.cloud.id != id);
-    project.scenes.push(crate::scene::SceneCloud::with_voxel_points(cloud, voxel));
+    project
+        .scenes
+        .push(crate::scene::SceneCloud::with_voxel_points(cloud, voxel));
     project.tree.select_only(id);
     project.history.push(Box::new(cmd));
     id

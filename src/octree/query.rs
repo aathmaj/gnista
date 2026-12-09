@@ -20,7 +20,12 @@ pub struct PointCloudView {
 
 impl Default for PointCloudView {
     fn default() -> Self {
-        Self { point_size: 3.0, sse_bias: 1.0, point_budget: 30_000_000, clip: None }
+        Self {
+            point_size: 3.0,
+            sse_bias: 1.0,
+            point_budget: 30_000_000,
+            clip: None,
+        }
     }
 }
 
@@ -61,12 +66,15 @@ pub fn traverse(
     let max_angle = view.point_size as f64 * view.sse_bias as f64 / viewport_h as f64;
     let mut stack: Vec<u32> = vec![0];
     while let Some(i) = stack.pop() {
-        let Some(node) = nodes.get(i as usize) else { continue };
+        let Some(node) = nodes.get(i as usize) else {
+            continue;
+        };
         out.nodes_visited += 1;
         if let Some(clip) = &view.clip
-            && !node.intersects(&clip.min, &clip.max) {
-                continue;
-            }
+            && !node.intersects(&clip.min, &clip.max)
+        {
+            continue;
+        }
         let inside = !frustum.box_outside(
             glam::Vec3::new(node.min[0] as f32, node.min[1] as f32, node.min[2] as f32),
             glam::Vec3::new(node.max[0] as f32, node.max[1] as f32, node.max[2] as f32),
@@ -103,11 +111,18 @@ pub fn traverse(
 }
 
 /// Collects every point index whose position falls inside `box_`.
-pub fn query_box(nodes: &[FlatNode], chunks: &[Vec<u32>], points: &dyn Fn(u32) -> [f64; 3], box_: &Aabb) -> Vec<u32> {
+pub fn query_box(
+    nodes: &[FlatNode],
+    chunks: &[Vec<u32>],
+    points: &dyn Fn(u32) -> [f64; 3],
+    box_: &Aabb,
+) -> Vec<u32> {
     let mut out = Vec::new();
     let mut stack: Vec<u32> = vec![0];
     while let Some(i) = stack.pop() {
-        let Some(node) = nodes.get(i as usize) else { continue };
+        let Some(node) = nodes.get(i as usize) else {
+            continue;
+        };
         if !node.intersects(&box_.min, &box_.max) {
             continue;
         }

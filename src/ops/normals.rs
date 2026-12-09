@@ -22,7 +22,11 @@ pub struct NormalOptions {
 
 impl Default for NormalOptions {
     fn default() -> Self {
-        Self { k: 16, radius: 1.0, orient_towards: None }
+        Self {
+            k: 16,
+            radius: 1.0,
+            orient_towards: None,
+        }
     }
 }
 
@@ -37,7 +41,11 @@ pub struct Normals {
 
 /// Estimates normals with a k-nearest-neighbour PCA, falling back to the
 /// neighbourhood centroid direction when the covariance is degenerate.
-pub fn estimate_normals(data: &CloudData, opts: &NormalOptions, progress: &Progress) -> Result<Normals> {
+pub fn estimate_normals(
+    data: &CloudData,
+    opts: &NormalOptions,
+    progress: &Progress,
+) -> Result<Normals> {
     if data.is_empty() {
         return Err(Error::invalid("the cloud has no points"));
     }
@@ -63,8 +71,12 @@ pub fn estimate_normals(data: &CloudData, opts: &NormalOptions, progress: &Progr
                     nb.sort_unstable_by(|a, b| {
                         let pa = data.point(*a as usize);
                         let pb = data.point(*b as usize);
-                        let da = (pa[0] - p[0]).powi(2) + (pa[1] - p[1]).powi(2) + (pa[2] - p[2]).powi(2);
-                        let db = (pb[0] - p[0]).powi(2) + (pb[1] - p[1]).powi(2) + (pb[2] - p[2]).powi(2);
+                        let da = (pa[0] - p[0]).powi(2)
+                            + (pa[1] - p[1]).powi(2)
+                            + (pa[2] - p[2]).powi(2);
+                        let db = (pb[0] - p[0]).powi(2)
+                            + (pb[1] - p[1]).powi(2)
+                            + (pb[2] - p[2]).powi(2);
                         da.total_cmp(&db)
                     });
                     nb.truncate(opts.k);
@@ -195,10 +207,14 @@ pub fn ransac_planes(
     progress: &Progress,
 ) -> Result<Vec<(Plane, Vec<u32>)>> {
     if data.len() < 3 {
-        return Err(Error::invalid("RANSAC plane detection needs at least 3 points"));
+        return Err(Error::invalid(
+            "RANSAC plane detection needs at least 3 points",
+        ));
     }
     if !threshold.is_finite() || threshold <= 0.0 {
-        return Err(Error::invalid("the plane distance threshold must be positive"));
+        return Err(Error::invalid(
+            "the plane distance threshold must be positive",
+        ));
     }
     let n = data.len();
     let mut remaining: Vec<u32> = (0..n as u32).collect();
@@ -220,9 +236,11 @@ pub fn ransac_planes(
             if a == b || b == c || a == c {
                 continue;
             }
-            let Some(plane) =
-                plane_from_points(data.point(a as usize), data.point(b as usize), data.point(c as usize))
-            else {
+            let Some(plane) = plane_from_points(
+                data.point(a as usize),
+                data.point(b as usize),
+                data.point(c as usize),
+            ) else {
                 continue;
             };
             let inliers: Vec<u32> = remaining
@@ -244,7 +262,9 @@ pub fn ransac_planes(
         out.push((plane, inliers));
     }
     if out.is_empty() {
-        return Err(Error::invalid("no plane found, increase the distance threshold"));
+        return Err(Error::invalid(
+            "no plane found, increase the distance threshold",
+        ));
     }
     Ok(out)
 }
@@ -271,7 +291,13 @@ fn plane_from_points(a: [f64; 3], b: [f64; 3], c: [f64; 3]) -> Option<Plane> {
     }
     let normal = [n[0] / len, n[1] / len, n[2] / len];
     let d = -(normal[0] * a[0] + normal[1] * a[1] + normal[2] * a[2]);
-    Some(Plane { normal, d, point: a, inliers: 0, rms: 0.0 })
+    Some(Plane {
+        normal,
+        d,
+        point: a,
+        inliers: 0,
+        rms: 0.0,
+    })
 }
 
 /// Least-squares refit of a plane over its inliers.
@@ -308,7 +334,13 @@ pub fn refit_plane(data: &CloudData, inliers: &[u32]) -> Plane {
         .sum::<f64>()
         / inliers.len().max(1) as f64)
         .sqrt();
-    Plane { normal, d, point: [mean.x, mean.y, mean.z], inliers: inliers.len(), rms }
+    Plane {
+        normal,
+        d,
+        point: [mean.x, mean.y, mean.z],
+        inliers: inliers.len(),
+        rms,
+    }
 }
 
 #[cfg(test)]
@@ -336,14 +368,22 @@ mod tests {
         let planes = ransac_planes(&d, 0.1, 200, 0.2, 1, 7, &Progress::new(1)).unwrap();
         let (plane, inliers) = &planes[0];
         assert!(inliers.len() > 2500, "inliers {}", inliers.len());
-        assert!((plane.normal[2].abs() - 1.0).abs() < 1e-3, "normal {:?}", plane.normal);
+        assert!(
+            (plane.normal[2].abs() - 1.0).abs() < 1e-3,
+            "normal {:?}",
+            plane.normal
+        );
         assert!((plane.d.abs() - 2.0).abs() < 0.05);
     }
 
     #[test]
     fn normals_of_a_plane_point_up() {
         let d = noisy_plane(400, 0.001);
-        let opts = NormalOptions { k: 12, radius: 5.0, orient_towards: None };
+        let opts = NormalOptions {
+            k: 12,
+            radius: 5.0,
+            orient_towards: None,
+        };
         let n = estimate_normals(&d, &opts, &Progress::new(1)).unwrap();
         let valid = n.valid.iter().filter(|v| **v == 1).count();
         assert!(valid > 300, "valid {valid}");
@@ -358,7 +398,13 @@ mod tests {
     fn orientation_propagation_flips_neighbours() {
         let d = noisy_plane(100, 0.001);
         let mut normals: Vec<[f32; 3]> = (0..d.len())
-            .map(|i| if i % 2 == 0 { [0.0, 0.0, 1.0] } else { [0.0, 0.0, -1.0] })
+            .map(|i| {
+                if i % 2 == 0 {
+                    [0.0, 0.0, 1.0]
+                } else {
+                    [0.0, 0.0, -1.0]
+                }
+            })
             .collect();
         propagate_orientation(&d, &mut normals, 0, 10.0);
         let up = normals.iter().filter(|n| n[2] > 0.0).count();
@@ -370,6 +416,13 @@ mod tests {
         let mut d = CloudData::new();
         d.push_point([0.0, 0.0, 0.0]);
         assert!(ransac_planes(&d, 0.1, 10, 0.1, 3, 1, &Progress::new(1)).is_err());
-        assert!(estimate_normals(&CloudData::new(), &NormalOptions::default(), &Progress::new(1)).is_err());
+        assert!(
+            estimate_normals(
+                &CloudData::new(),
+                &NormalOptions::default(),
+                &Progress::new(1)
+            )
+            .is_err()
+        );
     }
 }

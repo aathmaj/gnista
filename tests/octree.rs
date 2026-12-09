@@ -8,14 +8,15 @@ use common::{cube, plane};
 use pointforge::cloud::{Aabb, Cloud, CloudData};
 use pointforge::octree::build::build;
 use pointforge::octree::node::FlatNode;
-use pointforge::octree::query::{query_box, traverse, PointCloudView, VisibleChunks};
+use pointforge::octree::query::{PointCloudView, VisibleChunks, query_box, traverse};
 use pointforge::render::camera::Camera;
 use pointforge::render::culling::Frustum;
-use pointforge::scene::{index_cloud, SceneCloud};
+use pointforge::scene::{SceneCloud, index_cloud};
 
 /// Builds the octree plus its chunks for a cloud.
 fn build_parts(data: &CloudData, max_points: usize) -> (Vec<FlatNode>, Vec<Vec<u32>>) {
-    let built = build(data, data.bounds(), max_points, None).expect("a non-empty cloud always builds");
+    let built =
+        build(data, data.bounds(), max_points, None).expect("a non-empty cloud always builds");
     (built.nodes, built.chunks)
 }
 
@@ -35,13 +36,24 @@ fn every_point_lands_in_exactly_one_leaf() {
                 continue;
             }
             let chunk = &chunks[node.chunk as usize];
-            assert_eq!(chunk.len() as u32, node.point_count, "leaf {id} count mismatch at n = {n}");
+            assert_eq!(
+                chunk.len() as u32,
+                node.point_count,
+                "leaf {id} count mismatch at n = {n}"
+            );
             for &p in chunk {
-                assert_eq!(owner[p as usize], u32::MAX, "point {p} appears twice at n = {n}");
+                assert_eq!(
+                    owner[p as usize],
+                    u32::MAX,
+                    "point {p} appears twice at n = {n}"
+                );
                 owner[p as usize] = id as u32;
             }
         }
-        assert!(owner.iter().all(|&o| o != u32::MAX), "{n} points: some points were lost");
+        assert!(
+            owner.iter().all(|&o| o != u32::MAX),
+            "{n} points: some points were lost"
+        );
     }
 }
 
@@ -50,11 +62,18 @@ fn leaves_respect_the_point_budget() {
     let data = plane(20_000, 3);
     let (nodes, chunks) = build_parts(&data, 512);
     let leaves: Vec<&FlatNode> = nodes.iter().filter(|n| n.is_leaf == 1).collect();
-    assert!(leaves.len() > 1, "a 20k cloud with 512 points per leaf must split");
+    assert!(
+        leaves.len() > 1,
+        "a 20k cloud with 512 points per leaf must split"
+    );
     // The builder cannot always hit the target exactly (a leaf may stop
     // splitting when a cell holds identical coordinates), so allow 4x.
     for leaf in leaves {
-        assert!(leaf.point_count as usize <= 512 * 4, "leaf holds {} points", leaf.point_count);
+        assert!(
+            leaf.point_count as usize <= 512 * 4,
+            "leaf holds {} points",
+            leaf.point_count
+        );
         assert_eq!(chunks[leaf.chunk as usize].len(), leaf.point_count as usize);
     }
 }
@@ -98,7 +117,10 @@ fn truncated_node_records_are_rejected() {
     let mut buf = Vec::new();
     nodes[0].write_le(&mut buf);
     for cut in 0..buf.len() {
-        assert!(FlatNode::read_le(&buf[..cut]).is_none(), "a {cut}-byte record must not parse");
+        assert!(
+            FlatNode::read_le(&buf[..cut]).is_none(),
+            "a {cut}-byte record must not parse"
+        );
     }
 }
 
@@ -106,7 +128,11 @@ fn truncated_node_records_are_rejected() {
 fn box_query_matches_a_brute_force_scan() {
     let data = cube(3_000, 10.0, 17);
     let (nodes, chunks) = build_parts(&data, 200);
-    for (lo, hi) in [([1.0; 3], [4.0; 3]), ([0.0; 3], [10.0; 3]), ([9.0, 9.0, 0.0], [10.0, 10.0, 1.0])] {
+    for (lo, hi) in [
+        ([1.0; 3], [4.0; 3]),
+        ([0.0; 3], [10.0; 3]),
+        ([9.0, 9.0, 0.0], [10.0, 10.0, 1.0]),
+    ] {
         let query = Aabb::from_min_max(lo, hi);
         let mut got = query_box(&nodes, &chunks, &points_of(&data), &query);
         got.sort_unstable();
@@ -154,7 +180,8 @@ fn frustum_of(camera: &Camera, aspect: f32) -> Frustum {
     );
     // Orthographic depth bounds keep every node in front of the eye visible.
     let height = camera.distance as f32 * 2.5;
-    let proj = pointforge::render::projection::orthographic(height, aspect, -height * 4.0, height * 4.0);
+    let proj =
+        pointforge::render::projection::orthographic(height, aspect, -height * 4.0, height * 4.0);
     Frustum::from_view_proj(proj * view)
 }
 
@@ -168,10 +195,26 @@ fn traversal_selects_every_leaf_of_a_framed_cloud() {
     let mut out = VisibleChunks::default();
     // A tiny point size makes the screen-space error large, so traversal must
     // descend all the way to the leaves.
-    let view = PointCloudView { point_size: 0.01, sse_bias: 0.01, point_budget: u64::MAX, clip: None };
-    traverse(&scene.index.nodes, &camera, &frustum, 1080.0, &view, &mut out);
+    let view = PointCloudView {
+        point_size: 0.01,
+        sse_bias: 0.01,
+        point_budget: u64::MAX,
+        clip: None,
+    };
+    traverse(
+        &scene.index.nodes,
+        &camera,
+        &frustum,
+        1080.0,
+        &view,
+        &mut out,
+    );
     let leaves = scene.index.leaves() as u64;
-    assert_eq!(out.chunks.len() as u64, leaves, "a framed cloud must show every leaf");
+    assert_eq!(
+        out.chunks.len() as u64,
+        leaves,
+        "a framed cloud must show every leaf"
+    );
     assert_eq!(out.point_count, 4_000);
 }
 
@@ -183,9 +226,25 @@ fn traversal_respects_the_point_budget() {
     framing_box(&mut camera, scene.bounds().min, scene.bounds().max);
     let frustum = frustum_of(&camera, 16.0 / 9.0);
     let mut out = VisibleChunks::default();
-    let view = PointCloudView { point_size: 0.01, sse_bias: 0.01, point_budget: 500, clip: None };
-    traverse(&scene.index.nodes, &camera, &frustum, 1080.0, &view, &mut out);
-    assert!(out.point_count <= 500, "budget exceeded: {} points", out.point_count);
+    let view = PointCloudView {
+        point_size: 0.01,
+        sse_bias: 0.01,
+        point_budget: 500,
+        clip: None,
+    };
+    traverse(
+        &scene.index.nodes,
+        &camera,
+        &frustum,
+        1080.0,
+        &view,
+        &mut out,
+    );
+    assert!(
+        out.point_count <= 500,
+        "budget exceeded: {} points",
+        out.point_count
+    );
 }
 
 /// A perspective frustum that matches how the renderer builds its clip box:
@@ -217,11 +276,28 @@ fn traversal_culls_nodes_behind_the_camera() {
     // Keep the eye where it is but turn it around: the cloud is now behind it.
     let eye = camera.eye();
     let f = camera.forward();
-    camera.look_at(eye, [eye[0] - f[0] * 10.0, eye[1] - f[1] * 10.0, eye[2] - f[2] * 10.0]);
+    camera.look_at(
+        eye,
+        [
+            eye[0] - f[0] * 10.0,
+            eye[1] - f[1] * 10.0,
+            eye[2] - f[2] * 10.0,
+        ],
+    );
     let frustum = perspective_frustum_of(&camera, 16.0 / 9.0);
     let mut out = VisibleChunks::default();
-    traverse(&scene.index.nodes, &camera, &frustum, 1080.0, &PointCloudView::default(), &mut out);
-    assert_eq!(out.point_count, 0, "nothing should be drawn when looking away");
+    traverse(
+        &scene.index.nodes,
+        &camera,
+        &frustum,
+        1080.0,
+        &PointCloudView::default(),
+        &mut out,
+    );
+    assert_eq!(
+        out.point_count, 0,
+        "nothing should be drawn when looking away"
+    );
 }
 
 #[test]
@@ -232,7 +308,14 @@ fn traversal_keeps_the_cloud_when_facing_it() {
     framing_box(&mut camera, scene.bounds().min, scene.bounds().max);
     let frustum = perspective_frustum_of(&camera, 16.0 / 9.0);
     let mut out = VisibleChunks::default();
-    traverse(&scene.index.nodes, &camera, &frustum, 1080.0, &PointCloudView::default(), &mut out);
+    traverse(
+        &scene.index.nodes,
+        &camera,
+        &frustum,
+        1080.0,
+        &PointCloudView::default(),
+        &mut out,
+    );
     assert!(out.point_count > 0, "a framed cloud must be drawn");
 }
 
@@ -246,10 +329,28 @@ fn traversal_skips_nodes_outside_the_clipping_box() {
     let mut out = VisibleChunks::default();
     // A clipping box around one corner of the cube keeps only that corner.
     let clip = Aabb::from_min_max([0.0; 3], [1.0; 3]);
-    let view = PointCloudView { point_size: 0.01, sse_bias: 0.01, point_budget: u64::MAX, clip: Some(clip) };
-    traverse(&scene.index.nodes, &camera, &frustum, 1080.0, &view, &mut out);
-    assert!(out.point_count > 0, "the corner region should still show points");
-    assert!(out.point_count < 2_000, "the clipping box must remove points");
+    let view = PointCloudView {
+        point_size: 0.01,
+        sse_bias: 0.01,
+        point_budget: u64::MAX,
+        clip: Some(clip),
+    };
+    traverse(
+        &scene.index.nodes,
+        &camera,
+        &frustum,
+        1080.0,
+        &view,
+        &mut out,
+    );
+    assert!(
+        out.point_count > 0,
+        "the corner region should still show points"
+    );
+    assert!(
+        out.point_count < 2_000,
+        "the clipping box must remove points"
+    );
 }
 
 #[test]
@@ -259,7 +360,14 @@ fn zero_height_viewport_traverses_nothing() {
     let camera = Camera::default();
     let frustum = frustum_of(&camera, 1.0);
     let mut out = VisibleChunks::default();
-    traverse(&scene.index.nodes, &camera, &frustum, 0.0, &PointCloudView::default(), &mut out);
+    traverse(
+        &scene.index.nodes,
+        &camera,
+        &frustum,
+        0.0,
+        &PointCloudView::default(),
+        &mut out,
+    );
     assert_eq!(out.point_count, 0);
 }
 
@@ -271,7 +379,14 @@ fn preview_mode_indexes_a_partial_cloud() {
     assert!(scene.preview);
     assert!(!scene.index.nodes.is_empty());
     scene.drop_fine_levels(1);
-    assert!(scene.index.nodes.iter().filter(|n| n.is_leaf == 1).all(|n| n.level <= 1));
+    assert!(
+        scene
+            .index
+            .nodes
+            .iter()
+            .filter(|n| n.is_leaf == 1)
+            .all(|n| n.level <= 1)
+    );
     // Rebuilding the index after more points arrive clears the preview flag.
     scene.rebuild(200);
     assert!(!scene.preview);

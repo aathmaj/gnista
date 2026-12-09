@@ -10,7 +10,7 @@ pub mod scene;
 
 pub use camera::{Camera, NavigationMode};
 pub use projection::Projection;
-pub use renderer::{plan_frame, ChunkCache, FramePlan, PointRenderer, UploadedCloud};
+pub use renderer::{ChunkCache, FramePlan, PointRenderer, UploadedCloud, plan_frame};
 pub use scene::{ClipBox, EdlSettings, ViewSettings};
 
 /// `true` when the clip box (if active) keeps the point at `p`.

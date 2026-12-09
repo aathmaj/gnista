@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{bounds::Aabb, classification::ClassTable, data::CloudData, ScalarField};
+use super::{ScalarField, bounds::Aabb, classification::ClassTable, data::CloudData};
 
 /// Where a cloud's points come from.
 #[derive(Clone, Debug)]
@@ -10,7 +10,10 @@ pub enum CloudSource {
     /// Everything lives in RAM (imported or generated clouds).
     InMemory,
     /// An out-of-core octree index built on disk.
-    OutOfCore { index_path: std::path::PathBuf, total_points: u64 },
+    OutOfCore {
+        index_path: std::path::PathBuf,
+        total_points: u64,
+    },
     /// Native COPC point streaming straight from the (optionally remote) file.
     Copc { path: std::path::PathBuf },
     /// A lazily-loaded row cache used before the index finished (preview mode).
@@ -95,14 +98,20 @@ impl Cloud {
     }
 
     pub fn selected_count(&self) -> usize {
-        self.selection.as_ref().map_or(0, |s| s.iter().filter(|v| **v).count())
+        self.selection
+            .as_ref()
+            .map_or(0, |s| s.iter().filter(|v| **v).count())
     }
 
     /// Approximation of the average nearest-neighbour spacing from density:
     /// `spacing ≈ cube_root(volume / n)`. Robust for the SSE traversal.
     pub fn memory_bytes(&self) -> usize {
         self.data.memory_bytes()
-            + self.scalar_fields.iter().map(|f| f.memory_bytes()).sum::<usize>()
+            + self
+                .scalar_fields
+                .iter()
+                .map(|f| f.memory_bytes())
+                .sum::<usize>()
             + self.selection.as_ref().map_or(0, |s| s.len())
     }
 }

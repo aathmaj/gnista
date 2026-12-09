@@ -17,7 +17,7 @@ use crate::cloud::Cloud;
 use crate::error::Error;
 use crate::job::{JobOutcome, Progress};
 use crate::ops::filters::{radius_outlier_filter, random_subsample, sor_filter, voxel_subsample};
-use crate::ops::registration::{icp, Transform};
+use crate::ops::registration::{Transform, icp};
 
 /// Arguments of the headless mode.
 #[derive(Debug, Parser)]
@@ -116,7 +116,11 @@ impl Cli {
             JobOutcome::Cloud(cloud) => Ok(*cloud),
             JobOutcome::Clouds(mut clouds) => {
                 if clouds.len() != 1 {
-                    bail!("{} holds {} clouds; export one at a time", path.display(), clouds.len());
+                    bail!(
+                        "{} holds {} clouds; export one at a time",
+                        path.display(),
+                        clouds.len()
+                    );
                 }
                 Ok(clouds.remove(0))
             }
@@ -237,12 +241,19 @@ impl Cli {
         let cloud = self.load(path)?;
         let b = cloud.bounds;
         let mut out = String::new();
-        out.push_str(&format!("{}: {} points\n", path.display(), cloud.data.len()));
+        out.push_str(&format!(
+            "{}: {} points\n",
+            path.display(),
+            cloud.data.len()
+        ));
         out.push_str(&format!(
             "bounds min [{:.4}, {:.4}, {:.4}] max [{:.4}, {:.4}, {:.4}]\n",
             b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]
         ));
-        out.push_str(&format!("memory {:.2} MB\n", cloud.memory_bytes() as f64 / (1024.0 * 1024.0)));
+        out.push_str(&format!(
+            "memory {:.2} MB\n",
+            cloud.memory_bytes() as f64 / (1024.0 * 1024.0)
+        ));
         out.push_str(&format!("has colour: {}\n", cloud.meta.has_color));
         out.push_str(&format!("scalar fields: {}\n", cloud.scalar_fields.len()));
         Ok(out)
@@ -261,7 +272,11 @@ fn pair(args: &[PathBuf], flag: &str) -> anyhow::Result<(PathBuf, PathBuf)> {
 fn default_cell(cloud: &Cloud) -> f64 {
     let size = cloud.bounds.size();
     let diag = (size[0] * size[0] + size[1] * size[1] + size[2] * size[2]).sqrt();
-    if diag.is_finite() && diag > 0.0 { diag / 500.0 } else { 1.0 }
+    if diag.is_finite() && diag > 0.0 {
+        diag / 500.0
+    } else {
+        1.0
+    }
 }
 
 /// Entry point of the headless mode; returns the process exit code.

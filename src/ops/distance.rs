@@ -43,13 +43,27 @@ fn summarize(mut dist: Vec<f64>) -> C2CStats {
         min = min.min(*d);
         max = max.max(*d);
     }
-    C2CStats { min, max, mean, rms, std_dev: var.sqrt(), count: n }
+    C2CStats {
+        min,
+        max,
+        mean,
+        rms,
+        std_dev: var.sqrt(),
+        count: n,
+    }
 }
 
 /// Distance from every point of `a` to the nearest point of `b`.
-pub fn c2c_distances(a: &CloudData, b: &CloudData, cell: f64, progress: &Progress) -> Result<(Vec<f32>, C2CStats)> {
+pub fn c2c_distances(
+    a: &CloudData,
+    b: &CloudData,
+    cell: f64,
+    progress: &Progress,
+) -> Result<(Vec<f32>, C2CStats)> {
     if a.is_empty() || b.is_empty() {
-        return Err(Error::invalid("both clouds need points for a cloud-to-cloud distance"));
+        return Err(Error::invalid(
+            "both clouds need points for a cloud-to-cloud distance",
+        ));
     }
     let grid = SpatialGrid::new(b, cell.max(1e-9));
     progress.set_total(a.len() as u64);
@@ -91,7 +105,8 @@ pub fn roughness(data: &CloudData, k: usize, cell: f64, progress: &Progress) -> 
                 0.0
             } else {
                 let mean = dists.iter().sum::<f64>() / dists.len() as f64;
-                ((dists.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / dists.len() as f64).sqrt()
+                ((dists.iter().map(|d| (d - mean).powi(2)).sum::<f64>() / dists.len() as f64)
+                    .sqrt()
                     / mean.max(1e-12)) as f32
             }
         })
@@ -174,7 +189,9 @@ pub fn grid_volume(
     let nx = (((hi[0] - lo[0]) / cell).ceil() as usize).max(1);
     let ny = (((hi[1] - lo[1]) / cell).ceil() as usize).max(1);
     if nx.saturating_mul(ny) > 40_000_000 {
-        return Err(Error::invalid("the grid is too fine, increase the cell size"));
+        return Err(Error::invalid(
+            "the grid is too fine, increase the cell size",
+        ));
     }
     let mut zmax_a: Vec<f32> = vec![f32::NEG_INFINITY; nx * ny];
     let mut zmin_a: Vec<f32> = vec![f32::INFINITY; nx * ny];
@@ -230,7 +247,9 @@ pub fn grid_volume(
         columns += 1;
     }
     if columns == 0 {
-        return Err(Error::invalid("the two clouds share no grid cell, increase the cell size"));
+        return Err(Error::invalid(
+            "the two clouds share no grid cell, increase the cell size",
+        ));
     }
     Ok(VolumeReport {
         grid_cell: cell,

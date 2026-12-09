@@ -6,7 +6,7 @@
 //! collected by [`TaskManager::poll`].
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -139,7 +139,12 @@ pub struct TaskManager {
 impl Default for TaskManager {
     fn default() -> Self {
         let (done_tx, done_rx) = channel();
-        Self { jobs: Vec::new(), done_tx, done_rx, next_id: 0 }
+        Self {
+            jobs: Vec::new(),
+            done_tx,
+            done_rx,
+            next_id: 0,
+        }
     }
 }
 

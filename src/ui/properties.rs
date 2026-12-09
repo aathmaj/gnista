@@ -25,7 +25,16 @@ pub fn show(ui: &mut Ui, project: &mut Project) {
         .spacing([12.0, 4.0])
         .show(ui, |ui| {
             row(ui, "Points", &crate::ui::db_tree::human_points(cloud.len()));
-            row(ui, "Source", &cloud.meta.source_path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "in memory".to_string()));
+            row(
+                ui,
+                "Source",
+                &cloud
+                    .meta
+                    .source_path
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "in memory".to_string()),
+            );
             row(ui, "Bounds min", &fmt3(cloud.bounds.min));
             row(ui, "Bounds max", &fmt3(cloud.bounds.max));
             row(ui, "Size", &fmt3(cloud.bounds.size()));
@@ -79,8 +88,11 @@ pub fn show(ui: &mut Ui, project: &mut Project) {
     }
     for (index, field) in cloud.scalar_fields.iter().enumerate() {
         ui.label(
-            RichText::new(format!("{index}: {}  [{:.4} .. {:.4}]", field.name, field.min, field.max))
-                .small(),
+            RichText::new(format!(
+                "{index}: {}  [{:.4} .. {:.4}]",
+                field.name, field.min, field.max
+            ))
+            .small(),
         );
     }
 
@@ -97,11 +109,18 @@ pub fn show(ui: &mut Ui, project: &mut Project) {
         if count == 0 {
             continue;
         }
-        let label = table.get(code).map(|c| c.name.clone()).unwrap_or_else(|| format!("Class {code}"));
+        let label = table
+            .get(code)
+            .map(|c| c.name.clone())
+            .unwrap_or_else(|| format!("Class {code}"));
         let color = table.color(code);
         ui.horizontal(|ui| {
             let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-            ui.painter().rect_filled(rect, 2.0, egui::Color32::from_rgb(color[0], color[1], color[2]));
+            ui.painter().rect_filled(
+                rect,
+                2.0,
+                egui::Color32::from_rgb(color[0], color[1], color[2]),
+            );
             ui.label(RichText::new(format!("{label} · {code}")).small());
             ui.label(RichText::new(format!("{count}")).small().weak());
         });
@@ -133,11 +152,17 @@ fn clip_editor(ui: &mut Ui, project: &mut Project, cloud: &crate::cloud::Cloud) 
         let lo = bounds.min[axis] - pan[axis];
         let hi = bounds.max[axis] + pan[axis];
         ui.horizontal(|ui| {
-            ui.checkbox(&mut clip.use_min[axis], RichText::new(format!("{name} min")).small());
+            ui.checkbox(
+                &mut clip.use_min[axis],
+                RichText::new(format!("{name} min")).small(),
+            );
             ui.add(egui::Slider::new(&mut clip.min[axis], lo..=hi).show_value(true));
         });
         ui.horizontal(|ui| {
-            ui.checkbox(&mut clip.use_max[axis], RichText::new(format!("{name} max")).small());
+            ui.checkbox(
+                &mut clip.use_max[axis],
+                RichText::new(format!("{name} max")).small(),
+            );
             ui.add(egui::Slider::new(&mut clip.max[axis], lo..=hi).show_value(true));
         });
         if clip.max[axis] < clip.min[axis] {
@@ -150,7 +175,13 @@ fn colour_editor(ui: &mut Ui, project: &mut Project, id: u64, spec: &RenderColor
     let mut next = spec.clone();
     let mut changed = false;
     match spec {
-        RenderColorSpec::Scalar { attribute, map, min, max, clamp } => {
+        RenderColorSpec::Scalar {
+            attribute,
+            map,
+            min,
+            max,
+            clamp,
+        } => {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(attribute.label()).small());
                 egui::ComboBox::from_id_salt(("ramp", id))
@@ -158,7 +189,10 @@ fn colour_editor(ui: &mut Ui, project: &mut Project, id: u64, spec: &RenderColor
                     .selected_text(map.name())
                     .show_ui(ui, |ui| {
                         for candidate in ColorMap::ALL {
-                            if ui.selectable_label(*map == candidate, candidate.name()).clicked() {
+                            if ui
+                                .selectable_label(*map == candidate, candidate.name())
+                                .clicked()
+                            {
                                 next = RenderColorSpec::Scalar {
                                     attribute: attribute.clone(),
                                     map: candidate,
@@ -177,7 +211,12 @@ fn colour_editor(ui: &mut Ui, project: &mut Project, id: u64, spec: &RenderColor
             let mut b = *max;
             ui.horizontal(|ui| {
                 ui.label(RichText::new("min").small());
-                if ui.add(egui::DragValue::new(&mut a).speed((hi - lo).abs().max(1e-3) as f64 * 0.01)).changed() {
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut a).speed((hi - lo).abs().max(1e-3) as f64 * 0.01),
+                    )
+                    .changed()
+                {
                     next = RenderColorSpec::Scalar {
                         attribute: attribute.clone(),
                         map: *map,
@@ -188,7 +227,12 @@ fn colour_editor(ui: &mut Ui, project: &mut Project, id: u64, spec: &RenderColor
                     changed = true;
                 }
                 ui.label(RichText::new("max").small());
-                if ui.add(egui::DragValue::new(&mut b).speed((hi - lo).abs().max(1e-3) as f64 * 0.01)).changed() {
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut b).speed((hi - lo).abs().max(1e-3) as f64 * 0.01),
+                    )
+                    .changed()
+                {
                     next = RenderColorSpec::Scalar {
                         attribute: attribute.clone(),
                         map: *map,
@@ -213,22 +257,30 @@ fn colour_editor(ui: &mut Ui, project: &mut Project, id: u64, spec: &RenderColor
         RenderColorSpec::Classification { hide_invisible } => {
             let mut hide = *hide_invisible;
             if ui.checkbox(&mut hide, "Hide invisible classes").changed() {
-                next = RenderColorSpec::Classification { hide_invisible: hide };
+                next = RenderColorSpec::Classification {
+                    hide_invisible: hide,
+                };
                 changed = true;
             }
         }
         RenderColorSpec::Rgb => {
-            ui.label(RichText::new("Rendering the cloud's own RGB.").small().weak());
+            ui.label(
+                RichText::new("Rendering the cloud's own RGB.")
+                    .small()
+                    .weak(),
+            );
         }
     }
-    if changed
-        && let Some(slot) = project.tree.spec_mut(id) {
-            *slot = next;
-        }
+    if changed && let Some(slot) = project.tree.spec_mut(id) {
+        *slot = next;
+    }
 }
 
 fn histogram(ui: &mut Ui, stats: &crate::cloud::ScalarStats, min: f32, max: f32, map: ColorMap) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(240.0), 46.0), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width().min(240.0), 46.0),
+        egui::Sense::hover(),
+    );
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 2.0, egui::Color32::from_rgb(22, 24, 28));
     let peak = stats.bins.iter().copied().max().unwrap_or(1).max(1) as f32;
@@ -261,7 +313,10 @@ fn row(ui: &mut Ui, label: &str, value: &str) {
 }
 
 fn stat_line(stats: &crate::cloud::ScalarStats) -> String {
-    format!("{:.3} .. {:.3}  (p50 {:.3})", stats.min, stats.max, stats.p50)
+    format!(
+        "{:.3} .. {:.3}  (p50 {:.3})",
+        stats.min, stats.max, stats.p50
+    )
 }
 
 fn fmt3(v: [f64; 3]) -> String {

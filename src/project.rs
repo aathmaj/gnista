@@ -17,8 +17,8 @@ use crate::job::{JobId, JobOutcome, JobState, TaskManager};
 use crate::octree::DEFAULT_VOXEL_POINTS;
 use crate::ops::history::{AddCloud, History};
 use crate::ops::measure::{Angle, Polyline, Segment};
-use crate::render::scene::{ViewSettings, VRAM_BUDGET_DEFAULT};
 use crate::render::Camera;
+use crate::render::scene::{VRAM_BUDGET_DEFAULT, ViewSettings};
 use crate::scene::SceneCloud;
 
 /// Severity of a console entry.
@@ -115,7 +115,11 @@ impl Project {
         if self.log.len() >= CONSOLE_CAPACITY {
             self.log.pop_front();
         }
-        self.log.push_back(ConsoleEntry { level, text: text.into(), seconds: now_seconds() });
+        self.log.push_back(ConsoleEntry {
+            level,
+            text: text.into(),
+            seconds: now_seconds(),
+        });
     }
 
     pub fn log_info(&mut self, text: impl Into<String>) {
@@ -139,7 +143,10 @@ impl Project {
     }
 
     pub fn notify(&mut self, title: impl Into<String>, body: impl Into<String>) {
-        self.notices.push(Notice { title: title.into(), body: body.into() });
+        self.notices.push(Notice {
+            title: title.into(),
+            body: body.into(),
+        });
     }
 
     pub fn dismiss_notice(&mut self, index: usize) {
@@ -163,11 +170,7 @@ impl Project {
     /// Selected cloud id when exactly one cloud is selected.
     pub fn active_cloud(&self) -> Option<u64> {
         let ids = self.tree.selected_ids();
-        if ids.len() == 1 {
-            Some(ids[0])
-        } else {
-            None
-        }
+        if ids.len() == 1 { Some(ids[0]) } else { None }
     }
 
     /// The cloud the properties panel and the edit tools act on: the single
@@ -197,7 +200,8 @@ impl Project {
         let spec = RenderColorSpec::Rgb;
         self.tree.push_cloud(cloud.clone(), spec);
         self.scenes.retain(|s| s.cloud.id != id);
-        self.scenes.push(SceneCloud::with_voxel_points(cloud, voxel_points));
+        self.scenes
+            .push(SceneCloud::with_voxel_points(cloud, voxel_points));
         self.tree.select_only(id);
         self.dirty = true;
         id
@@ -267,7 +271,8 @@ impl Project {
                 }
                 None => {
                     let voxel = self.voxel_points;
-                    self.scenes.push(SceneCloud::with_voxel_points(c.clone(), voxel));
+                    self.scenes
+                        .push(SceneCloud::with_voxel_points(c.clone(), voxel));
                 }
             }
         }
@@ -282,7 +287,13 @@ impl Project {
     pub fn poll_jobs(&mut self) {
         let results = self.tasks.poll();
         for (id, result) in results {
-            let title = self.tasks.jobs().iter().find(|j| j.id == id).map(|j| j.title.clone()).unwrap_or_default();
+            let title = self
+                .tasks
+                .jobs()
+                .iter()
+                .find(|j| j.id == id)
+                .map(|j| j.title.clone())
+                .unwrap_or_default();
             match result {
                 Ok(JobOutcome::Cloud(cloud)) => {
                     let name = cloud.meta.name.clone();
@@ -292,11 +303,9 @@ impl Project {
                     cloud.id = id;
                     let voxel = self.voxel_points;
                     self.insert_cloud(cloud, voxel);
-                    let inserted = self
-                        .tree
-                        .cloud(id)
-                        .cloned()
-                        .unwrap_or_else(|| Cloud::new_in_memory(id, name.clone(), CloudData::new()));
+                    let inserted = self.tree.cloud(id).cloned().unwrap_or_else(|| {
+                        Cloud::new_in_memory(id, name.clone(), CloudData::new())
+                    });
                     let spec = self.color_spec(id).unwrap_or(RenderColorSpec::Rgb);
                     self.history.push(Box::new(AddCloud::new(inserted, spec)));
                     self.dirty = true;
@@ -362,7 +371,8 @@ impl Project {
         let Some(format) = PointFormat::from_path(&path) else {
             let err = Error::UnsupportedFormat {
                 path: path.clone(),
-                detail: "unknown extension; supported: las, laz, copc.laz, e57, ply, csv, xyz, txt".to_string(),
+                detail: "unknown extension; supported: las, laz, copc.laz, e57, ply, csv, xyz, txt"
+                    .to_string(),
             };
             self.report("Import", &err);
             return;
@@ -390,7 +400,10 @@ impl Project {
             self.log_warning("Nothing selected to export");
             return;
         }
-        let title = format!("Export {}", path.file_name().and_then(|f| f.to_str()).unwrap_or("file"));
+        let title = format!(
+            "Export {}",
+            path.file_name().and_then(|f| f.to_str()).unwrap_or("file")
+        );
         self.tasks.spawn(title, move |progress| {
             crate::io::export_clouds(&path, &clouds, progress)?;
             Ok(JobOutcome::None)
@@ -403,7 +416,11 @@ impl Project {
 
     /// Statistics of an attribute of a cloud, used by the inspector and the
     /// ramp editor.
-    pub fn scalar_stats(&self, id: u64, attribute: &crate::cloud::ScalarAttribute) -> Option<ScalarStats> {
+    pub fn scalar_stats(
+        &self,
+        id: u64,
+        attribute: &crate::cloud::ScalarAttribute,
+    ) -> Option<ScalarStats> {
         let scene = self.scene(id)?;
         Some(crate::cloud::stats_for(&scene.cloud, attribute))
     }
@@ -480,7 +497,11 @@ impl Measurements {
             self.segments.push(Segment::new(a, b));
             self.pending.clear();
         } else if self.pending.len() >= 3 && tool == MeasureTool::Angle {
-            self.angles.push(Angle::new(self.pending[0], self.pending[1], self.pending[2]));
+            self.angles.push(Angle::new(
+                self.pending[0],
+                self.pending[1],
+                self.pending[2],
+            ));
             self.pending.clear();
         }
     }

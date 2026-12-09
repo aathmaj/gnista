@@ -110,7 +110,11 @@ impl PointForgeApp {
         let now = Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32().max(1e-4);
         self.last_frame = now;
-        self.fps = if self.fps <= 0.0 { 1.0 / dt } else { self.fps * 0.9 + (1.0 / dt) * 0.1 };
+        self.fps = if self.fps <= 0.0 {
+            1.0 / dt
+        } else {
+            self.fps * 0.9 + (1.0 / dt) * 0.1
+        };
 
         self.project.poll_jobs();
         self.shortcuts(ctx);
@@ -131,13 +135,18 @@ impl PointForgeApp {
 
         let fps = self.fps;
         egui::Panel::bottom("status").show(ui, |ui| {
-            let cancel = crate::ui::status_bar::show(ui, &mut self.project, fps, points_drawn, vram_bytes);
+            let cancel =
+                crate::ui::status_bar::show(ui, &mut self.project, fps, points_drawn, vram_bytes);
             if let Some(id) = cancel {
                 self.project.tasks.cancel(id);
             }
         });
 
-        let mut pane = Pane { project: &mut self.project, viewport: &mut self.viewport, render_state };
+        let mut pane = Pane {
+            project: &mut self.project,
+            viewport: &mut self.viewport,
+            render_state,
+        };
         let style = DockStyle::from_egui(&ctx.style_of(egui::Theme::Dark));
         DockArea::new(&mut self.dock)
             .style(style)
@@ -173,7 +182,10 @@ impl PointForgeApp {
                         ui.close();
                     }
                     let has_clouds = !self.project.tree.ids().is_empty();
-                    if ui.add_enabled(has_clouds, egui::Button::new("Export…")).clicked() {
+                    if ui
+                        .add_enabled(has_clouds, egui::Button::new("Export…"))
+                        .clicked()
+                    {
                         self.pending = Pending::Export;
                         ui.close();
                     }
@@ -186,14 +198,26 @@ impl PointForgeApp {
                     let undo = self.project.history.undo_label();
                     let redo = self.project.history.redo_label();
                     if ui
-                        .add_enabled(undo.is_some(), egui::Button::new(format!("Undo{}", undo.as_deref().map(|l| format!(" {l}")).unwrap_or_default())))
+                        .add_enabled(
+                            undo.is_some(),
+                            egui::Button::new(format!(
+                                "Undo{}",
+                                undo.as_deref().map(|l| format!(" {l}")).unwrap_or_default()
+                            )),
+                        )
                         .clicked()
                     {
                         self.project.undo();
                         ui.close();
                     }
                     if ui
-                        .add_enabled(redo.is_some(), egui::Button::new(format!("Redo{}", redo.as_deref().map(|l| format!(" {l}")).unwrap_or_default())))
+                        .add_enabled(
+                            redo.is_some(),
+                            egui::Button::new(format!(
+                                "Redo{}",
+                                redo.as_deref().map(|l| format!(" {l}")).unwrap_or_default()
+                            )),
+                        )
                         .clicked()
                     {
                         self.project.redo();
@@ -216,11 +240,19 @@ impl PointForgeApp {
                     ui.add(egui::Slider::new(&mut view.sse_bias, 0.1..=4.0).text("LOD bias"));
                     let mut ortho = self.project.camera.projection == Projection::Orthographic;
                     if ui.checkbox(&mut ortho, "Orthographic").changed() {
-                        self.project.camera.projection = if ortho { Projection::Orthographic } else { Projection::Perspective };
+                        self.project.camera.projection = if ortho {
+                            Projection::Orthographic
+                        } else {
+                            Projection::Perspective
+                        };
                     }
                     let mut fly = self.project.camera.mode == NavigationMode::FirstPerson;
                     if ui.checkbox(&mut fly, "Fly mode (WASD)").changed() {
-                        self.project.camera.mode = if fly { NavigationMode::FirstPerson } else { NavigationMode::Orbit };
+                        self.project.camera.mode = if fly {
+                            NavigationMode::FirstPerson
+                        } else {
+                            NavigationMode::Orbit
+                        };
                     }
                 });
                 ui.menu_button("Tools", |ui| {
@@ -240,9 +272,20 @@ impl PointForgeApp {
                     }
                 });
                 ui.menu_button("Help", |ui| {
-                    ui.label(RichText::new(format!("{} {}", crate::APP_NAME, crate::APP_VERSION)).strong());
-                    ui.label(RichText::new("Orbit: left drag · Pan: middle / Alt+drag · Zoom: wheel").small());
-                    ui.label(RichText::new("Select: Shift+drag · Space: lasso/box · F: frame · 1-6: views").small());
+                    ui.label(
+                        RichText::new(format!("{} {}", crate::APP_NAME, crate::APP_VERSION))
+                            .strong(),
+                    );
+                    ui.label(
+                        RichText::new("Orbit: left drag · Pan: middle / Alt+drag · Zoom: wheel")
+                            .small(),
+                    );
+                    ui.label(
+                        RichText::new(
+                            "Select: Shift+drag · Space: lasso/box · F: frame · 1-6: views",
+                        )
+                        .small(),
+                    );
                     ui.label(RichText::new("Fly: WASD + Q/E (View ▸ Fly mode)").small());
                     ui.label(RichText::new("Undo Ctrl+Z · Redo Ctrl+Y · Cancel Esc").small());
                 });
@@ -263,10 +306,16 @@ impl PointForgeApp {
                     self.pending = Pending::Export;
                 }
                 ui.separator();
-                if ui.add_enabled(self.project.history.can_undo(), egui::Button::new("↶")).clicked() {
+                if ui
+                    .add_enabled(self.project.history.can_undo(), egui::Button::new("↶"))
+                    .clicked()
+                {
                     self.project.undo();
                 }
-                if ui.add_enabled(self.project.history.can_redo(), egui::Button::new("↷")).clicked() {
+                if ui
+                    .add_enabled(self.project.history.can_redo(), egui::Button::new("↷"))
+                    .clicked()
+                {
                     self.project.redo();
                 }
                 ui.separator();
@@ -275,10 +324,21 @@ impl PointForgeApp {
                 }
                 let ortho = self.project.camera.projection == Projection::Orthographic;
                 if ui.selectable_label(ortho, "Ortho").clicked() {
-                    self.project.camera.projection = if ortho { Projection::Perspective } else { Projection::Orthographic };
+                    self.project.camera.projection = if ortho {
+                        Projection::Perspective
+                    } else {
+                        Projection::Orthographic
+                    };
                 }
-                for (i, name) in ["Top", "Front", "Right", "Bottom", "Back", "Left"].iter().enumerate() {
-                    if ui.small_button(*name).on_hover_text(format!("Standard view {} ({})", i + 1, name)).clicked() {
+                for (i, name) in ["Top", "Front", "Right", "Bottom", "Back", "Left"]
+                    .iter()
+                    .enumerate()
+                {
+                    if ui
+                        .small_button(*name)
+                        .on_hover_text(format!("Standard view {} ({})", i + 1, name))
+                        .clicked()
+                    {
                         self.project.camera.set_standard_view(i as u8);
                     }
                 }
@@ -307,7 +367,9 @@ impl PointForgeApp {
         };
         let bounds = self.project.tree.cloud(id).map(|c| c.bounds);
         let size = bounds.map(|b| b.size()).unwrap_or([1.0; 3]);
-        let diag = (size[0] * size[0] + size[1] * size[1] + size[2] * size[2]).sqrt().max(1e-6);
+        let diag = (size[0] * size[0] + size[1] * size[1] + size[2] * size[2])
+            .sqrt()
+            .max(1e-6);
 
         ui.menu_button("Subsample", |ui| {
             if ui.button("Spatial (keep one per cell)").clicked() {
@@ -402,10 +464,18 @@ impl PointForgeApp {
             progress.set_total(cloud.len() as u64);
             progress.set_stage("filtering");
             let keep = match kind {
-                FilterKind::Spatial(cell) => crate::ops::filters::spatial_subsample(&cloud.data, cell, progress)?,
-                FilterKind::Voxel(cell) => crate::ops::filters::voxel_subsample(&cloud.data, cell, progress)?,
-                FilterKind::Random(f) => crate::ops::filters::random_subsample(&cloud.data, f, 42, progress)?,
-                FilterKind::Sor(cell) => crate::ops::filters::sor_filter(&cloud.data, 16, 1.5, cell, progress)?,
+                FilterKind::Spatial(cell) => {
+                    crate::ops::filters::spatial_subsample(&cloud.data, cell, progress)?
+                }
+                FilterKind::Voxel(cell) => {
+                    crate::ops::filters::voxel_subsample(&cloud.data, cell, progress)?
+                }
+                FilterKind::Random(f) => {
+                    crate::ops::filters::random_subsample(&cloud.data, f, 42, progress)?
+                }
+                FilterKind::Sor(cell) => {
+                    crate::ops::filters::sor_filter(&cloud.data, 16, 1.5, cell, progress)?
+                }
                 FilterKind::Radius(cell) => {
                     crate::ops::filters::radius_outlier_filter(&cloud.data, cell, 3, progress)?
                 }
@@ -426,41 +496,61 @@ impl PointForgeApp {
         let Some(cloud) = self.project.tree.cloud(id).cloned() else {
             return;
         };
-        self.project.tasks.spawn("Estimate normals", move |progress| {
-            let diag = diag_of(&cloud);
-            let centre = cloud.bounds.center();
-            let opts = crate::ops::normals::NormalOptions {
-                k: 16,
-                radius: diag / 400.0,
-                orient_towards: Some(centre),
-            };
-            progress.set_stage("PCA neighbourhoods");
-            let normals = crate::ops::normals::estimate_normals(&cloud.data, &opts, progress)?;
-            let mut out = cloud.clone();
-            out.data.normals = Some(normals.normals.clone());
-            out.data.normals_valid = Some(normals.valid.clone());
-            out.data.ensure_aligned();
-            out.touch();
-            Ok(JobOutcome::Cloud(Box::new(out)))
-        });
+        self.project
+            .tasks
+            .spawn("Estimate normals", move |progress| {
+                let diag = diag_of(&cloud);
+                let centre = cloud.bounds.center();
+                let opts = crate::ops::normals::NormalOptions {
+                    k: 16,
+                    radius: diag / 400.0,
+                    orient_towards: Some(centre),
+                };
+                progress.set_stage("PCA neighbourhoods");
+                let normals = crate::ops::normals::estimate_normals(&cloud.data, &opts, progress)?;
+                let mut out = cloud.clone();
+                out.data.normals = Some(normals.normals.clone());
+                out.data.normals_valid = Some(normals.valid.clone());
+                out.data.ensure_aligned();
+                out.touch();
+                Ok(JobOutcome::Cloud(Box::new(out)))
+            });
     }
 
     fn spawn_c2c(&mut self, a: u64, b: u64) {
-        let (Some(ca), Some(cb)) = (self.project.tree.cloud(a).cloned(), self.project.tree.cloud(b).cloned()) else {
+        let (Some(ca), Some(cb)) = (
+            self.project.tree.cloud(a).cloned(),
+            self.project.tree.cloud(b).cloned(),
+        ) else {
             return;
         };
-        self.project.tasks.spawn("Cloud-to-cloud distance", move |progress| {
-            let cell = diag_of(&ca) / 400.0;
-            progress.set_stage("nearest neighbours");
-            let (values, stats) = crate::ops::distance::c2c_distances(&ca.data, &cb.data, cell, progress)?;
-            let mut out = ca.clone();
-            out.scalar_fields.push(crate::cloud::ScalarField::from_values("C2C distance", values));
-            Ok(JobOutcome::Report(format!("C2C {} vs {}: {}", ca.meta.name, cb.meta.name, stats.summary())))
-        });
+        self.project
+            .tasks
+            .spawn("Cloud-to-cloud distance", move |progress| {
+                let cell = diag_of(&ca) / 400.0;
+                progress.set_stage("nearest neighbours");
+                let (values, stats) =
+                    crate::ops::distance::c2c_distances(&ca.data, &cb.data, cell, progress)?;
+                let mut out = ca.clone();
+                out.scalar_fields
+                    .push(crate::cloud::ScalarField::from_values(
+                        "C2C distance",
+                        values,
+                    ));
+                Ok(JobOutcome::Report(format!(
+                    "C2C {} vs {}: {}",
+                    ca.meta.name,
+                    cb.meta.name,
+                    stats.summary()
+                )))
+            });
     }
 
     fn spawn_icp(&mut self, moving: u64, reference: u64) {
-        let (Some(a), Some(b)) = (self.project.tree.cloud(moving).cloned(), self.project.tree.cloud(reference).cloned()) else {
+        let (Some(a), Some(b)) = (
+            self.project.tree.cloud(moving).cloned(),
+            self.project.tree.cloud(reference).cloned(),
+        ) else {
             return;
         };
         self.project.tasks.spawn("ICP alignment", move |progress| {
@@ -475,7 +565,12 @@ impl PointForgeApp {
                 50_000,
                 true,
             )?;
-            Ok(JobOutcome::Report(format!("ICP {} -> {}: {}", a.meta.name, b.meta.name, report.summary())))
+            Ok(JobOutcome::Report(format!(
+                "ICP {} -> {}: {}",
+                a.meta.name,
+                b.meta.name,
+                report.summary()
+            )))
         });
     }
 
@@ -484,16 +579,23 @@ impl PointForgeApp {
             return;
         };
         let job_title = title.to_string();
-        self.project.tasks.spawn(title.to_string(), move |progress| {
-            let values = match kind {
-                ScalarKind::Roughness(cell) => crate::ops::distance::roughness(&cloud.data, 12, cell, progress)?,
-                ScalarKind::Density(r) => crate::ops::distance::density(&cloud.data, r, progress)?,
-            };
-            let mut out = cloud.clone();
-            out.scalar_fields.push(crate::cloud::ScalarField::from_values(job_title, values));
-            out.touch();
-            Ok(JobOutcome::Cloud(Box::new(out)))
-        });
+        self.project
+            .tasks
+            .spawn(title.to_string(), move |progress| {
+                let values = match kind {
+                    ScalarKind::Roughness(cell) => {
+                        crate::ops::distance::roughness(&cloud.data, 12, cell, progress)?
+                    }
+                    ScalarKind::Density(r) => {
+                        crate::ops::distance::density(&cloud.data, r, progress)?
+                    }
+                };
+                let mut out = cloud.clone();
+                out.scalar_fields
+                    .push(crate::cloud::ScalarField::from_values(job_title, values));
+                out.touch();
+                Ok(JobOutcome::Cloud(Box::new(out)))
+            });
     }
 
     // -----------------------------------------------------------------
@@ -528,10 +630,16 @@ impl PointForgeApp {
             Pending::None => {}
             Pending::Import => {
                 self.pending = Pending::None;
-                let start = self.last_dir.clone().unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                let start = self
+                    .last_dir
+                    .clone()
+                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
                 let picked = rfd::FileDialog::new()
                     .set_directory(&start)
-                    .add_filter("Point clouds", &["las", "laz", "e57", "ply", "csv", "xyz", "txt"])
+                    .add_filter(
+                        "Point clouds",
+                        &["las", "laz", "e57", "ply", "csv", "xyz", "txt"],
+                    )
                     .add_filter("All files", &["*"])
                     .pick_files();
                 if let Some(paths) = picked {
@@ -545,7 +653,10 @@ impl PointForgeApp {
                 ctx.request_repaint();
             }
             Pending::Export => {
-                let start = self.last_dir.clone().unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+                let start = self
+                    .last_dir
+                    .clone()
+                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
                 let picked = rfd::FileDialog::new()
                     .set_directory(&start)
                     .set_file_name(&self.export_name)
@@ -561,7 +672,11 @@ impl PointForgeApp {
                     self.last_dir = path.parent().map(|p| p.to_path_buf());
                     let ids = {
                         let selected = self.project.tree.selected_ids();
-                        if selected.is_empty() { self.project.tree.ids() } else { selected }
+                        if selected.is_empty() {
+                            self.project.tree.ids()
+                        } else {
+                            selected
+                        }
                     };
                     self.project.export(&ids, path);
                 }
@@ -576,9 +691,15 @@ impl PointForgeApp {
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let events = ctx.input(|i| i.events.clone());
-        let pressed = |key: egui::Key| events.iter().any(|e| matches!(e, egui::Event::Key { key: k, pressed: true, .. } if *k == key));
+        let pressed = |key: egui::Key| {
+            events
+                .iter()
+                .any(|e| matches!(e, egui::Event::Key { key: k, pressed: true, .. } if *k == key))
+        };
         let undo = ctx.input(|i| i.modifiers.command) && pressed(egui::Key::Z);
-        let redo = ctx.input(|i| i.modifiers.command) && (pressed(egui::Key::Y) || (ctx.input(|i| i.modifiers.shift) && pressed(egui::Key::Z)));
+        let redo = ctx.input(|i| i.modifiers.command)
+            && (pressed(egui::Key::Y)
+                || (ctx.input(|i| i.modifiers.shift) && pressed(egui::Key::Z)));
         if undo {
             self.project.undo();
         }
@@ -713,4 +834,13 @@ impl eframe::App for PointForgeApp {
 }
 
 /// Placeholder for unused imports kept for the next slice.
-pub fn _unused(_: &DbTree, _: &Progress, _: JobOutcome, _: Arc<()>, _: Camera, _: RenderColorSpec, _: LogLevel) {}
+pub fn _unused(
+    _: &DbTree,
+    _: &Progress,
+    _: JobOutcome,
+    _: Arc<()>,
+    _: Camera,
+    _: RenderColorSpec,
+    _: LogLevel,
+) {
+}

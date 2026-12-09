@@ -17,7 +17,11 @@ pub enum Error {
     UnsupportedFormat { path: PathBuf, detail: String },
 
     #[error("could not parse {format} file {path}: {detail}")]
-    Parse { format: String, path: PathBuf, detail: String },
+    Parse {
+        format: String,
+        path: PathBuf,
+        detail: String,
+    },
 
     #[error("las/laz error: {0}")]
     Las(String),
@@ -49,7 +53,10 @@ pub enum Error {
 
 impl Error {
     pub fn io(path: impl Into<PathBuf>, source: std::io::Error) -> Self {
-        Self::Io { path: path.into(), source }
+        Self::Io {
+            path: path.into(),
+            source,
+        }
     }
 
     pub fn invalid(msg: impl Into<String>) -> Self {

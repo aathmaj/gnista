@@ -82,7 +82,8 @@ where
         n.write_le(&mut node_bytes);
     }
     let nodes_path = dir.join("nodes.bin");
-    fs::write(&nodes_path, &node_bytes).with_context(|| format!("writing {}", nodes_path.display()))?;
+    fs::write(&nodes_path, &node_bytes)
+        .with_context(|| format!("writing {}", nodes_path.display()))?;
 
     // 2. Chunks: offsets first so a reader can seek directly, then payloads.
     let chunk_count = build_chunks.len();
@@ -95,7 +96,8 @@ where
     offsets.push(acc);
 
     let chunks_path = dir.join("chunks.bin");
-    let file = fs::File::create(&chunks_path).with_context(|| format!("creating {}", chunks_path.display()))?;
+    let file = fs::File::create(&chunks_path)
+        .with_context(|| format!("creating {}", chunks_path.display()))?;
     let mut w = BufWriter::with_capacity(1 << 20, file);
     for o in &offsets {
         w.write_all(&o.to_le_bytes())?;
@@ -152,9 +154,14 @@ pub fn write_manifest(dir: &Path, manifest: &Manifest) -> Result<()> {
 pub fn read_manifest(dir: &Path) -> Result<Manifest> {
     let path = dir.join("manifest.json");
     let bytes = fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
-    let m: Manifest = serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))?;
+    let m: Manifest =
+        serde_json::from_slice(&bytes).with_context(|| format!("parsing {}", path.display()))?;
     if m.version != INDEX_VERSION {
-        anyhow::bail!("unsupported octree index version {} (expected {})", m.version, INDEX_VERSION);
+        anyhow::bail!(
+            "unsupported octree index version {} (expected {})",
+            m.version,
+            INDEX_VERSION
+        );
     }
     Ok(m)
 }
@@ -199,7 +206,10 @@ impl ChunkStore {
             }
         }
         // The integrity of the last offset is verified lazily on read.
-        Ok(Self { dir: dir.to_path_buf(), offsets })
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            offsets,
+        })
     }
 
     pub fn chunk_count(&self) -> u32 {
@@ -218,9 +228,13 @@ impl ChunkStore {
             anyhow::bail!("corrupt chunk offsets for chunk {id}");
         }
         let len = (end - start) as usize;
-        anyhow::ensure!(len.is_multiple_of(CHUNK_POINT_BYTES), "chunk {id} has a ragged size");
+        anyhow::ensure!(
+            len.is_multiple_of(CHUNK_POINT_BYTES),
+            "chunk {id} has a ragged size"
+        );
         let path = self.dir.join("chunks.bin");
-        let file = std::fs::File::open(&path).with_context(|| format!("opening {}", path.display()))?;
+        let file =
+            std::fs::File::open(&path).with_context(|| format!("opening {}", path.display()))?;
         let mut reader = std::io::BufReader::new(file);
         use std::io::{Read, Seek, SeekFrom};
         reader.seek(SeekFrom::Start(start))?;
@@ -244,13 +258,18 @@ impl ChunkStore {
                 raw[o + 15] as f32 / 255.0,
             ]);
         }
-        Ok(ChunkPayload { data, count: n as u32 })
+        Ok(ChunkPayload {
+            data,
+            count: n as u32,
+        })
     }
 }
 
 fn read_u64(buf: &[u8], o: usize) -> Option<u64> {
     let s = buf.get(o..o + 8)?;
-    Some(u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
+    Some(u64::from_le_bytes([
+        s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+    ]))
 }
 
 /// Spills a cloud into chunk files without an index, used when the user asks
@@ -273,10 +292,19 @@ mod tests {
         }
         let b = build(&d, d.bounds(), 64, None).unwrap();
         let dir = crate::scratch::temp_dir("octree").path().to_path_buf();
-        let m = write_index(&dir, &d, &b.nodes, &b.chunks, b.bounds, b.max_level, 64, |i| {
-            let c = i as u8;
-            [c, 128, 255, 255]
-        })
+        let m = write_index(
+            &dir,
+            &d,
+            &b.nodes,
+            &b.chunks,
+            b.bounds,
+            b.max_level,
+            64,
+            |i| {
+                let c = i as u8;
+                [c, 128, 255, 255]
+            },
+        )
         .unwrap();
         assert_eq!(m.total_points, 2000);
         assert!(m.complete);
@@ -285,7 +313,12 @@ mod tests {
         let store = ChunkStore::open(&dir).unwrap();
         assert_eq!(store.chunk_count(), b.chunks.len() as u32);
         // First chunk round-trips relative to its node origin.
-        let origin = b.nodes.iter().find(|n| n.chunk == 0).map(|n| n.min).unwrap();
+        let origin = b
+            .nodes
+            .iter()
+            .find(|n| n.chunk == 0)
+            .map(|n| n.min)
+            .unwrap();
         let p = store.read_chunk(0, origin).unwrap();
         assert_eq!(p.count as usize, b.chunks[0].len());
         assert_eq!(p.data.len(), p.count as usize * 7);

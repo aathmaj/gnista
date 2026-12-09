@@ -6,8 +6,14 @@ use super::{cloud::Cloud, color_spec::RenderColorSpec};
 
 #[derive(Clone, Debug)]
 pub enum DbItem {
-    Folder { name: String, children: Vec<DbItem> },
-    Cloud { cloud: Cloud, color_spec: RenderColorSpec },
+    Folder {
+        name: String,
+        children: Vec<DbItem>,
+    },
+    Cloud {
+        cloud: Cloud,
+        color_spec: RenderColorSpec,
+    },
 }
 
 impl DbItem {
@@ -108,7 +114,12 @@ impl DbTree {
     }
 
     pub fn selected_ids(&self) -> Vec<u64> {
-        let mut v: Vec<u64> = self.selected.iter().filter(|(_, s)| **s).map(|(id, _)| *id).collect();
+        let mut v: Vec<u64> = self
+            .selected
+            .iter()
+            .filter(|(_, s)| **s)
+            .map(|(id, _)| *id)
+            .collect();
         v.sort_unstable();
         v
     }
@@ -149,11 +160,12 @@ impl DbTree {
             .roots
             .iter()
             .position(|c| matches!(c, DbItem::Cloud { cloud, .. } if cloud.id == id))
-            && let DbItem::Cloud { cloud, color_spec } = self.roots.remove(pos) {
-                self.visible.remove(&id);
-                self.selected.remove(&id);
-                return Some((cloud, color_spec));
-            }
+            && let DbItem::Cloud { cloud, color_spec } = self.roots.remove(pos)
+        {
+            self.visible.remove(&id);
+            self.selected.remove(&id);
+            return Some((cloud, color_spec));
+        }
         for r in &mut self.roots {
             if let Some(v) = remove_cloud_in(r, id) {
                 self.visible.remove(&id);
@@ -166,7 +178,10 @@ impl DbTree {
     /// Inserts a cloud as a new root entry.
     pub fn push_cloud(&mut self, cloud: Cloud, spec: RenderColorSpec) {
         self.visible.insert(cloud.id, true);
-        self.roots.push(DbItem::Cloud { cloud, color_spec: spec });
+        self.roots.push(DbItem::Cloud {
+            cloud,
+            color_spec: spec,
+        });
     }
 
     pub fn total_points(&self) -> u64 {
@@ -186,7 +201,9 @@ fn collect_clouds_mut<'a>(
     out: &mut Vec<(&'a mut Cloud, &'a mut RenderColorSpec)>,
 ) {
     match item {
-        DbItem::Folder { children, .. } => children.iter_mut().for_each(|c| collect_clouds_mut(c, out)),
+        DbItem::Folder { children, .. } => {
+            children.iter_mut().for_each(|c| collect_clouds_mut(c, out))
+        }
         DbItem::Cloud { cloud, color_spec } => out.push((cloud, color_spec)),
     }
 }
@@ -211,9 +228,10 @@ fn remove_cloud_in(item: &mut DbItem, id: u64) -> Option<(Cloud, RenderColorSpec
             if let Some(pos) = children
                 .iter()
                 .position(|c| matches!(c, DbItem::Cloud { cloud, .. } if cloud.id == id))
-                && let DbItem::Cloud { cloud, color_spec } = children.remove(pos) {
-                    return Some((cloud, color_spec));
-                }
+                && let DbItem::Cloud { cloud, color_spec } = children.remove(pos)
+            {
+                return Some((cloud, color_spec));
+            }
             children.iter_mut().find_map(|c| remove_cloud_in(c, id))
         }
         DbItem::Cloud { .. } => None,
@@ -262,8 +280,14 @@ mod tests {
         let folder = DbItem::Folder {
             name: "f".into(),
             children: vec![
-                DbItem::Cloud { cloud: c1, color_spec: RenderColorSpec::Rgb },
-                DbItem::Cloud { cloud: c2, color_spec: RenderColorSpec::Rgb },
+                DbItem::Cloud {
+                    cloud: c1,
+                    color_spec: RenderColorSpec::Rgb,
+                },
+                DbItem::Cloud {
+                    cloud: c2,
+                    color_spec: RenderColorSpec::Rgb,
+                },
             ],
         };
         t.add_root(folder);

@@ -151,8 +151,10 @@ cargo clippy --all-targets
 
 The suite covers octree construction/traversal and query correctness against
 brute force, every filter and registration routine, measurement maths,
-undo/redo, and round-trips through LAS, LAZ, COPC, PLY, E57 and CSV including
-deliberately malformed files (which must return errors, never panic).
+undo/redo, and round-trips through LAS, LAZ, COPC, PLY, E57 and CSV that go
+through the same import/export dispatch the GUI and CLI use. Colours,
+intensities, classifications and return numbers are checked point by point,
+and deliberately malformed files must return errors, never panic.
 
 ## License
 

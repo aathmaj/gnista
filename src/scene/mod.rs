@@ -2,9 +2,9 @@
 //! memory and the octree that describes the rest.
 
 use crate::cloud::{Aabb, Cloud, CloudData, ScalarField};
-use crate::octree::build::{build, OctreeBuild};
-use crate::octree::node::FlatNode;
 use crate::octree::DEFAULT_VOXEL_POINTS;
+use crate::octree::build::{OctreeBuild, build};
+use crate::octree::node::FlatNode;
 
 /// Deepest octree level scanned for a coarse preview while a full scan is
 /// still arriving (0 = root only, 3 = the 8^3 = 512 top nodes).
@@ -44,17 +44,33 @@ impl SceneCloud {
 
     pub fn with_voxel_points(cloud: Cloud, voxel_points: usize) -> Self {
         let index = index_cloud(&cloud, voxel_points);
-        Self { cloud, index, preview: false }
+        Self {
+            cloud,
+            index,
+            preview: false,
+        }
     }
 
     /// Builds a coarse index over the first points of a still-arriving scan.
     pub fn preview(cloud: Cloud) -> Self {
         let build = build(&cloud.data, cloud.bounds, cloud.data.len().max(1), None);
         let index = match build {
-            Some(b) => SpatialIndex { nodes: b.nodes, points: cloud.data.len(), max_level: b.max_level },
-            None => SpatialIndex { nodes: Vec::new(), points: cloud.data.len(), max_level: 0 },
+            Some(b) => SpatialIndex {
+                nodes: b.nodes,
+                points: cloud.data.len(),
+                max_level: b.max_level,
+            },
+            None => SpatialIndex {
+                nodes: Vec::new(),
+                points: cloud.data.len(),
+                max_level: 0,
+            },
         };
-        Self { cloud, index, preview: true }
+        Self {
+            cloud,
+            index,
+            preview: true,
+        }
     }
 
     pub fn id(&self) -> u64 {
@@ -135,8 +151,16 @@ pub fn index_cloud(cloud: &Cloud, voxel_points: usize) -> SpatialIndex {
         build(&cloud.data, cloud.bounds, voxel_points.max(1), None)
     };
     match built {
-        Some(b) => SpatialIndex { nodes: b.nodes, points, max_level: b.max_level },
-        None => SpatialIndex { nodes: Vec::new(), points, max_level: 0 },
+        Some(b) => SpatialIndex {
+            nodes: b.nodes,
+            points,
+            max_level: b.max_level,
+        },
+        None => SpatialIndex {
+            nodes: Vec::new(),
+            points,
+            max_level: 0,
+        },
     }
 }
 
@@ -157,7 +181,13 @@ mod tests {
     fn index_covers_every_point() {
         let cloud = Cloud::new_in_memory(1, "test", scatter(5_000));
         let scene = SceneCloud::with_voxel_points(cloud, 500);
-        let total: usize = scene.index.nodes.iter().filter(|n| n.is_leaf == 1).map(|n| n.point_count as usize).sum();
+        let total: usize = scene
+            .index
+            .nodes
+            .iter()
+            .filter(|n| n.is_leaf == 1)
+            .map(|n| n.point_count as usize)
+            .sum();
         assert_eq!(total, 5_000);
         assert!(scene.index.leaves() > 1);
     }
@@ -174,7 +204,14 @@ mod tests {
         let cloud = Cloud::new_in_memory(3, "preview", scatter(4_000));
         let mut scene = SceneCloud::with_voxel_points(cloud, 200);
         scene.drop_fine_levels(2);
-        assert!(scene.index.nodes.iter().filter(|n| n.is_leaf == 1).all(|n| n.level <= 2));
+        assert!(
+            scene
+                .index
+                .nodes
+                .iter()
+                .filter(|n| n.is_leaf == 1)
+                .all(|n| n.level <= 2)
+        );
         assert!(scene.preview_points() > 0);
     }
 }

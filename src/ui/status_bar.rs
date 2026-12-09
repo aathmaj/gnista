@@ -8,12 +8,28 @@ use crate::project::Project;
 use crate::ui::db_tree::human_points;
 
 /// Draws the status bar; returns the job id the user asked to cancel.
-pub fn show(ui: &mut Ui, project: &mut Project, fps: f32, points_drawn: u64, vram_bytes: u64) -> Option<u64> {
+pub fn show(
+    ui: &mut Ui,
+    project: &mut Project,
+    fps: f32,
+    points_drawn: u64,
+    vram_bytes: u64,
+) -> Option<u64> {
     let mut cancel = None;
     ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{} pts", human_points(project.total_points() as usize))).small());
+        ui.label(
+            RichText::new(format!(
+                "{} pts",
+                human_points(project.total_points() as usize)
+            ))
+            .small(),
+        );
         ui.separator();
-        ui.label(RichText::new(format!("{points_drawn} drawn")).small().weak());
+        ui.label(
+            RichText::new(format!("{points_drawn} drawn"))
+                .small()
+                .weak(),
+        );
         ui.separator();
         ui.label(RichText::new(format!("{fps:.0} FPS")).small());
         ui.separator();
@@ -27,9 +43,13 @@ pub fn show(ui: &mut Ui, project: &mut Project, fps: f32, points_drawn: u64, vra
             crate::ui::theme::SUCCESS
         };
         ui.label(
-            RichText::new(format!("VRAM {:.0}/{:.0} MB", to_mb(vram_bytes), to_mb(budget)))
-                .small()
-                .color(colour),
+            RichText::new(format!(
+                "VRAM {:.0}/{:.0} MB",
+                to_mb(vram_bytes),
+                to_mb(budget)
+            ))
+            .small()
+            .color(colour),
         );
         ui.separator();
         match project.cursor {
@@ -59,7 +79,12 @@ pub fn show(ui: &mut Ui, project: &mut Project, fps: f32, points_drawn: u64, vra
                 ui.label(RichText::new(stage).small().weak());
             }
             let running = matches!(state, JobState::Running);
-            if running && ui.small_button("✕").on_hover_text("Cancel this job").clicked() {
+            if running
+                && ui
+                    .small_button("✕")
+                    .on_hover_text("Cancel this job")
+                    .clicked()
+            {
                 cancel = Some(id);
             }
         }

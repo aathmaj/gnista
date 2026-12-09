@@ -180,7 +180,10 @@ mod tests {
         let s = c.size();
         assert!((s[0] - s[1]).abs() < 1e-9 && (s[1] - s[2]).abs() < 1e-9);
         assert!(c.contains(&[0.0, 0.0, 0.0]) && c.contains(&[10.0, 2.0, 4.0]));
-        let utm = Aabb::from_min_max([500_000.0, 4_000_000.0, 10.0], [500_010.0, 4_000_002.0, 14.0]);
+        let utm = Aabb::from_min_max(
+            [500_000.0, 4_000_000.0, 10.0],
+            [500_010.0, 4_000_002.0, 14.0],
+        );
         let c = utm.cube();
         assert!(c.contains(&utm.center()));
     }

@@ -67,7 +67,12 @@ pub fn build(
             max: root_box.max,
         });
         chunks.push(Vec::new());
-        return Some(OctreeBuild { nodes, chunks, bounds, max_level: 0 });
+        return Some(OctreeBuild {
+            nodes,
+            chunks,
+            bounds,
+            max_level: 0,
+        });
     }
 
     // Level arrays: node indices per level (all point to entries in `nodes`).
@@ -186,7 +191,12 @@ pub fn build(
         work = next_work;
     }
 
-    Some(OctreeBuild { nodes, chunks, bounds, max_level })
+    Some(OctreeBuild {
+        nodes,
+        chunks,
+        bounds,
+        max_level,
+    })
 }
 
 /// Splits a cube into its 8 octants ordered as `(x, y, z)` bits.
@@ -257,7 +267,9 @@ mod tests {
                 seen[i as usize] += 1;
                 total += 1;
                 let p = d.point(i as usize);
-                let leaf = b.nodes.iter().find(|n| n.is_leaf == 1 && n.chunk != u32::MAX && b.chunks[n.chunk as usize].contains(&i));
+                let leaf = b.nodes.iter().find(|n| {
+                    n.is_leaf == 1 && n.chunk != u32::MAX && b.chunks[n.chunk as usize].contains(&i)
+                });
                 assert!(leaf.is_some());
                 assert!(leaf.unwrap().contains(&p));
             }

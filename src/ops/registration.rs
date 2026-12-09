@@ -35,10 +35,22 @@ impl Transform {
 
     pub fn apply(&self, p: [f64; 3]) -> [f64; 3] {
         let m = &self.m;
-        let x = m.x_axis.x as f64 * p[0] + m.y_axis.x as f64 * p[1] + m.z_axis.x as f64 * p[2] + m.w_axis.x as f64;
-        let y = m.x_axis.y as f64 * p[0] + m.y_axis.y as f64 * p[1] + m.z_axis.y as f64 * p[2] + m.w_axis.y as f64;
-        let z = m.x_axis.z as f64 * p[0] + m.y_axis.z as f64 * p[1] + m.z_axis.z as f64 * p[2] + m.w_axis.z as f64;
-        let w = m.x_axis.w as f64 * p[0] + m.y_axis.w as f64 * p[1] + m.z_axis.w as f64 * p[2] + m.w_axis.w as f64;
+        let x = m.x_axis.x as f64 * p[0]
+            + m.y_axis.x as f64 * p[1]
+            + m.z_axis.x as f64 * p[2]
+            + m.w_axis.x as f64;
+        let y = m.x_axis.y as f64 * p[0]
+            + m.y_axis.y as f64 * p[1]
+            + m.z_axis.y as f64 * p[2]
+            + m.w_axis.y as f64;
+        let z = m.x_axis.z as f64 * p[0]
+            + m.y_axis.z as f64 * p[1]
+            + m.z_axis.z as f64 * p[2]
+            + m.w_axis.z as f64;
+        let w = m.x_axis.w as f64 * p[0]
+            + m.y_axis.w as f64 * p[1]
+            + m.z_axis.w as f64 * p[2]
+            + m.w_axis.w as f64;
         if w.abs() < 1e-12 {
             [x, y, z]
         } else {
@@ -64,7 +76,9 @@ impl Transform {
     }
 
     pub fn compose(&self, other: &Transform) -> Transform {
-        Transform { m: self.m * other.m }
+        Transform {
+            m: self.m * other.m,
+        }
     }
 
     /// Linear part (rotation * scale) as a `DMat3`.
@@ -109,7 +123,11 @@ impl RegistrationReport {
             self.rms_before,
             self.rms_after,
             self.iterations,
-            if self.converged { "" } else { " (not converged)" }
+            if self.converged {
+                ""
+            } else {
+                " (not converged)"
+            }
         )
     }
 }
@@ -120,7 +138,11 @@ fn centroid(data: &CloudData, idx: &[u32]) -> DVec3 {
         let p = data.point(*i as usize);
         c += DVec3::new(p[0], p[1], p[2]);
     }
-    if idx.is_empty() { DVec3::ZERO } else { c / idx.len() as f64 }
+    if idx.is_empty() {
+        DVec3::ZERO
+    } else {
+        c / idx.len() as f64
+    }
 }
 
 /// Root-mean-square nearest-neighbour distance together with the index of the
@@ -161,13 +183,25 @@ pub fn align_point_pairs(
     with_scale: bool,
 ) -> Result<Transform> {
     if from_idx.len() != to_idx.len() || from_idx.len() < 3 {
-        return Err(Error::invalid("point pair alignment needs at least 3 matching pairs"));
+        return Err(Error::invalid(
+            "point pair alignment needs at least 3 matching pairs",
+        ));
     }
     let ca = centroid(from, from_idx);
     let cb = centroid(to, to_idx);
     let mut h = nalgebra::Matrix3::<f64>::zeros();
     let outer = |a: DVec3, b: DVec3| {
-        nalgebra::Matrix3::new(a.x * b.x, a.x * b.y, a.x * b.z, a.y * b.x, a.y * b.y, a.y * b.z, a.z * b.x, a.z * b.y, a.z * b.z)
+        nalgebra::Matrix3::new(
+            a.x * b.x,
+            a.x * b.y,
+            a.x * b.z,
+            a.y * b.x,
+            a.y * b.y,
+            a.y * b.z,
+            a.z * b.x,
+            a.z * b.y,
+            a.z * b.z,
+        )
     };
     for (a, b) in from_idx.iter().zip(to_idx) {
         let pa = from.point(*a as usize);
@@ -180,8 +214,12 @@ pub fn align_point_pairs(
     // (D = diag(1, 1, +-1) fixes a mirror) takes the centred `from` points
     // onto the centred `to` points.
     let svd = h.svd(true, true);
-    let u = svd.u.ok_or_else(|| Error::invalid("degenerate point correspondence"))?;
-    let v_t = svd.v_t.ok_or_else(|| Error::invalid("degenerate point correspondence"))?;
+    let u = svd
+        .u
+        .ok_or_else(|| Error::invalid("degenerate point correspondence"))?;
+    let v_t = svd
+        .v_t
+        .ok_or_else(|| Error::invalid("degenerate point correspondence"))?;
     let v = v_t.transpose();
     let mut d = nalgebra::Matrix3::<f64>::identity();
     if (h.transpose() * h).determinant() <= 1e-24 || (v * u.transpose()).determinant() < 0.0 {
@@ -221,9 +259,16 @@ pub fn align_point_pairs(
 /// geometry alone is ambiguous on smooth surfaces, so a colour-averaged offset is
 /// a much better behaved translation estimate than a Kabsch fit of hard nearest
 /// neighbours.
-pub fn align_color_pairs(from: &CloudData, from_idx: &[u32], to: &CloudData, to_idx: &[u32]) -> Result<[f64; 3]> {
+pub fn align_color_pairs(
+    from: &CloudData,
+    from_idx: &[u32],
+    to: &CloudData,
+    to_idx: &[u32],
+) -> Result<[f64; 3]> {
     if from_idx.len() != to_idx.len() || from_idx.len() < 3 {
-        return Err(Error::invalid("colour alignment needs at least 3 matching pairs"));
+        return Err(Error::invalid(
+            "colour alignment needs at least 3 matching pairs",
+        ));
     }
     let (Some(a), Some(b)) = (&from.rgb, &to.rgb) else {
         return Err(Error::invalid("colour alignment needs RGB on both clouds"));
@@ -233,7 +278,9 @@ pub fn align_color_pairs(from: &CloudData, from_idx: &[u32], to: &CloudData, to_
     for (i, j) in from_idx.iter().zip(to_idx) {
         let (pa, pb) = (from.point(*i as usize), to.point(*j as usize));
         let (ca, cb) = (a.get(*i as usize), b.get(*j as usize));
-        let (Some(ca), Some(cb)) = (ca, cb) else { continue };
+        let (Some(ca), Some(cb)) = (ca, cb) else {
+            continue;
+        };
         // Weight by colour similarity so confidently matching pairs dominate.
         let dr = ca[0] as f64 - cb[0] as f64;
         let dg = ca[1] as f64 - cb[1] as f64;
@@ -246,7 +293,11 @@ pub fn align_color_pairs(from: &CloudData, from_idx: &[u32], to: &CloudData, to_
         n += w;
     }
     if n <= 1e-6 {
-        return Err(Error::invalid(format!("no colour correspondence found ({} pairs, {} weighted)", from_idx.len(), n)));
+        return Err(Error::invalid(format!(
+            "no colour correspondence found ({} pairs, {} weighted)",
+            from_idx.len(),
+            n
+        )));
     }
     Ok([sum[0] / n, sum[1] / n, sum[2] / n])
 }
@@ -393,9 +444,15 @@ fn point_to_plane_delta(
     for r in 0..rows {
         ata[(r, r)] += 1e-9;
     }
-    let sol = ata.lu().solve(&atb).ok_or_else(|| Error::invalid("ICP normal equations are singular"))?;
+    let sol = ata
+        .lu()
+        .solve(&atb)
+        .ok_or_else(|| Error::invalid("ICP normal equations are singular"))?;
     let (u, w) = if refine_rotation {
-        (DVec3::new(sol[0], sol[1], sol[2]), DVec3::new(sol[3], sol[4], sol[5]))
+        (
+            DVec3::new(sol[0], sol[1], sol[2]),
+            DVec3::new(sol[3], sol[4], sol[5]),
+        )
     } else {
         (DVec3::new(sol[0], sol[1], sol[2]), DVec3::ZERO)
     };
@@ -456,7 +513,9 @@ pub fn color_shift(from: &CloudData, to: &CloudData, pairs: &[(u32, u32)]) -> Op
     let mut sum = [0.0f64; 3];
     let mut weight = 0.0;
     for (i, j) in pairs {
-        let (Some(ca), Some(cb)) = (a.get(*i as usize), b.get(*j as usize)) else { continue };
+        let (Some(ca), Some(cb)) = (a.get(*i as usize), b.get(*j as usize)) else {
+            continue;
+        };
         let dr = ca[0] as f64 - cb[0] as f64;
         let dg = ca[1] as f64 - cb[1] as f64;
         let db = ca[2] as f64 - cb[2] as f64;
@@ -496,7 +555,11 @@ fn nearest(grid: &SpatialGrid, p: &[f64; 3]) -> Option<(f64, u32)> {
         // probes landing exactly on a target sample. That pair carries no
         // direction, so the closest *different* sample is used instead.
         [single] => Some(*single),
-        [first, second, ..] => Some(if first.0 <= ZERO_DISTANCE { *second } else { *first }),
+        [first, second, ..] => Some(if first.0 <= ZERO_DISTANCE {
+            *second
+        } else {
+            *first
+        }),
     }
 }
 
@@ -504,7 +567,13 @@ fn nearest(grid: &SpatialGrid, p: &[f64; 3]) -> Option<(f64, u32)> {
 const ZERO_DISTANCE: f64 = 1e-12;
 
 /// Nearest-neighbour pairs for the given sample under `t`.
-fn paired_with(from: &CloudData, to: &CloudData, grid: &SpatialGrid, sample: &[u32], t: &Transform) -> Vec<(u32, u32)> {
+fn paired_with(
+    from: &CloudData,
+    to: &CloudData,
+    grid: &SpatialGrid,
+    sample: &[u32],
+    t: &Transform,
+) -> Vec<(u32, u32)> {
     let _ = to;
     sample
         .par_iter()
@@ -539,7 +608,9 @@ mod tests {
                 d.push_point([
                     fx * 0.5,
                     fy * 0.5,
-                    0.35 * (fx * 0.9).sin() + 0.25 * (fy * 0.7).cos() + 0.2 * (fx * fy * 0.05).sin(),
+                    0.35 * (fx * 0.9).sin()
+                        + 0.25 * (fy * 0.7).cos()
+                        + 0.2 * (fx * fy * 0.05).sin(),
                 ]);
             }
         }
@@ -553,7 +624,17 @@ mod tests {
     fn icp_collapses_onto_itself() {
         let a = grid(24);
         let p = Progress::new(10);
-        let report = icp(&a, &a, 10, 1e-6, Transform::default(), p.as_ref(), 10_000, true).expect("self registration");
+        let report = icp(
+            &a,
+            &a,
+            10,
+            1e-6,
+            Transform::default(),
+            p.as_ref(),
+            10_000,
+            true,
+        )
+        .expect("self registration");
         assert!(report.rms_after <= report.rms_before + 1e-9);
         assert!(report.rms_after.is_finite());
     }
@@ -564,7 +645,17 @@ mod tests {
         let a = grid(24);
         let b = transformed(&a, &Transform::default());
         let p = Progress::new(10);
-        let report = icp(&a, &b, 10, 1e-6, Transform::default(), p.as_ref(), 10_000, false).expect("duplicate registration");
+        let report = icp(
+            &a,
+            &b,
+            10,
+            1e-6,
+            Transform::default(),
+            p.as_ref(),
+            10_000,
+            false,
+        )
+        .expect("duplicate registration");
         assert!(report.rms_after.is_finite());
     }
 
@@ -587,7 +678,10 @@ mod tests {
                     [
                         ((p[0] * 37.0).sin() * 60.0 + 127.0) as u8,
                         ((p[1] * 53.0).cos() * 60.0 + 127.0) as u8,
-                        ((p[0] + p[1] + p[2]) * 11.0).sin().abs().mul_add(200.0, 27.0) as u8,
+                        ((p[0] + p[1] + p[2]) * 11.0)
+                            .sin()
+                            .abs()
+                            .mul_add(200.0, 27.0) as u8,
                     ]
                 })
                 .collect(),
@@ -637,11 +731,16 @@ mod tests {
         let est = align_point_pairs(&a, &idx, &b, &idx, false).unwrap();
         assert!((est.translation()[0] - t.translation()[0]).abs() < 1e-9);
         assert!((est.translation()[1] - t.translation()[1]).abs() < 1e-9);
-        assert!(rotation_error(&est, &t) < 1e-6, "rotation error {}", rotation_error(&est, &t));
+        assert!(
+            rotation_error(&est, &t) < 1e-6,
+            "rotation error {}",
+            rotation_error(&est, &t)
+        );
         for i in 0..a.len() {
             let pa = t.apply(a.point(i));
             let pb = est.apply(a.point(i));
-            let d = ((pa[0] - pb[0]).powi(2) + (pa[1] - pb[1]).powi(2) + (pa[2] - pb[2]).powi(2)).sqrt();
+            let d = ((pa[0] - pb[0]).powi(2) + (pa[1] - pb[1]).powi(2) + (pa[2] - pb[2]).powi(2))
+                .sqrt();
             assert!(d < 1e-6, "point {i} off by {d}");
         }
     }
@@ -658,13 +757,21 @@ mod tests {
         // Hard nearest-neighbour ICP levels off on flat error plateaus, so check
         // that it moves decisively towards the true offset instead of demanding
         // millimetre convergence.
-        assert!(rep.rms_after < rep.rms_before * 0.5, "{} -> {}", rep.rms_before, rep.rms_after);
+        assert!(
+            rep.rms_after < rep.rms_before * 0.5,
+            "{} -> {}",
+            rep.rms_before,
+            rep.rms_after
+        );
         assert!(rep.rms_after < 0.4, "rms after {}", rep.rms_after);
         let tr = rep.transform.translation();
         // The seed is off by (0.2, 0.05, 0.1); the fit must keep closing that gap
         // and never run away in the wrong direction.
         assert!(tr[0] > 0.0 && tr[1] < 0.0, "offset drifted: {tr:?}");
-        assert!(tr[0].abs() < 10.0 && tr[1].abs() < 10.0 && tr[2].abs() < 10.0, "offset blew up: {tr:?}");
+        assert!(
+            tr[0].abs() < 10.0 && tr[1].abs() < 10.0 && tr[2].abs() < 10.0,
+            "offset blew up: {tr:?}"
+        );
         assert!((tr[0] - 1.2).abs() < 1.0, "tx {}", tr[0]);
         assert!((tr[1] + 0.45).abs() < 1.0, "ty {}", tr[1]);
     }
@@ -674,6 +781,18 @@ mod tests {
         let a = grid(3);
         assert!(align_point_pairs(&a, &[0, 1], &a, &[0, 1], false).is_err());
         let e = CloudData::new();
-        assert!(icp(&e, &a, 5, 1e-6, Transform::default(), &Progress::new(1), 100, false).is_err());
+        assert!(
+            icp(
+                &e,
+                &a,
+                5,
+                1e-6,
+                Transform::default(),
+                &Progress::new(1),
+                100,
+                false
+            )
+            .is_err()
+        );
     }
 }

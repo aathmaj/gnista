@@ -8,7 +8,12 @@ use std::collections::HashMap;
 
 use rayon::prelude::*;
 
-use super::{classification::ClassTable, cloud::Cloud, color_spec::{ColorVariant, RenderColorSpec, ScalarAttribute}, ColorMap};
+use super::{
+    ColorMap,
+    classification::ClassTable,
+    cloud::Cloud,
+    color_spec::{ColorVariant, RenderColorSpec, ScalarAttribute},
+};
 
 /// 16-bit scalar histogram used for the ramp editor and the properties panel.
 #[derive(Clone, Debug, Default)]
@@ -30,7 +35,15 @@ pub const HIST_BINS: usize = 1024;
 pub fn histogram(values: &[f32]) -> ScalarStats {
     let finite: Vec<f32> = values.iter().copied().filter(|v| v.is_finite()).collect();
     if finite.is_empty() {
-        return ScalarStats { bins: vec![0; HIST_BINS], min: 0.0, max: 1.0, count: 0, p2: 0.0, p50: 0.0, p98: 1.0 };
+        return ScalarStats {
+            bins: vec![0; HIST_BINS],
+            min: 0.0,
+            max: 1.0,
+            count: 0,
+            p2: 0.0,
+            p50: 0.0,
+            p98: 1.0,
+        };
     }
     let mut min = f32::INFINITY;
     let mut max = f32::NEG_INFINITY;
@@ -50,7 +63,15 @@ pub fn histogram(values: &[f32]) -> ScalarStats {
     let mut sorted = finite.clone();
     sorted.sort_unstable_by(f32::total_cmp);
     let pick = |q: f32| sorted[((sorted.len() - 1) as f32 * q) as usize];
-    ScalarStats { bins, min, max, count: finite.len(), p2: pick(0.02), p50: pick(0.5), p98: pick(0.98) }
+    ScalarStats {
+        bins,
+        min,
+        max,
+        count: finite.len(),
+        p2: pick(0.02),
+        p50: pick(0.5),
+        p98: pick(0.98),
+    }
 }
 
 /// Statistics of an attribute (histogram, min/max and percentiles) for the
@@ -59,7 +80,15 @@ pub fn histogram(values: &[f32]) -> ScalarStats {
 pub fn stats_for(cloud: &Cloud, attr: &ScalarAttribute) -> ScalarStats {
     match scalar_values(cloud, attr) {
         Some((values, _, _)) => histogram(&values),
-        None => ScalarStats { bins: vec![0; HIST_BINS], min: 0.0, max: 1.0, count: 0, p2: 0.0, p50: 0.5, p98: 1.0 },
+        None => ScalarStats {
+            bins: vec![0; HIST_BINS],
+            min: 0.0,
+            max: 1.0,
+            count: 0,
+            p2: 0.0,
+            p50: 0.5,
+            p98: 1.0,
+        },
     }
 }
 
@@ -106,7 +135,10 @@ impl ColoringData {
     /// Number of points described by this colouring (the point count, not the
     /// length of any single buffer: scalar modes only ship the ramp).
     pub fn len(&self) -> usize {
-        self.ramp.len().max(self.colors.len()).max(self.variant.len())
+        self.ramp
+            .len()
+            .max(self.colors.len())
+            .max(self.variant.len())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -141,7 +173,9 @@ pub fn build_class_lut(table: &ClassTable) -> Vec<[u8; 4]> {
 }
 
 fn visibility_bytes(table: &ClassTable) -> Vec<u8> {
-    (0..=255u8).map(|code| table.is_visible(code) as u8).collect()
+    (0..=255u8)
+        .map(|code| table.is_visible(code) as u8)
+        .collect()
 }
 
 /// Extracts the raw scalar values for an attribute. Field indices pointing
@@ -164,9 +198,14 @@ pub fn scalar_values(cloud: &Cloud, attr: &ScalarAttribute) -> Option<(Vec<f32>,
                 ScalarAttribute::NormalY => 1,
                 _ => 2,
             };
-            data.normals.as_ref().map(|n| auto_range(n.par_iter().map(|v| v[axis]).collect::<Vec<_>>()))
+            data.normals
+                .as_ref()
+                .map(|n| auto_range(n.par_iter().map(|v| v[axis]).collect::<Vec<_>>()))
         }
-        ScalarAttribute::Field(i) => cloud.scalar_fields.get(*i).map(|f| (f.values.clone(), f.min, f.max)),
+        ScalarAttribute::Field(i) => cloud
+            .scalar_fields
+            .get(*i)
+            .map(|f| (f.values.clone(), f.min, f.max)),
     }
 }
 
@@ -236,7 +275,13 @@ pub fn evaluate(cloud: &Cloud, spec: &RenderColorSpec) -> ColoringData {
                 None => vec![-1.0; n],
             };
         }
-        RenderColorSpec::Scalar { attribute, map, min, max, clamp } => {
+        RenderColorSpec::Scalar {
+            attribute,
+            map,
+            min,
+            max,
+            clamp,
+        } => {
             out.variant_enum = ColorVariant::Ramp as u32;
             out.lut = build_lut(*map);
             let (values, lo, hi) = scalar_values(cloud, attribute).unwrap_or((vec![], 0.0, 1.0));
@@ -251,7 +296,11 @@ pub fn evaluate(cloud: &Cloud, spec: &RenderColorSpec) -> ColoringData {
                     // Out-of-range values with `clamp` disabled stay outside
                     // `[0, 1]` so the shader can dim them instead of hiding them.
                     let raw = (*v as f64 - rmin as f64) / span as f64;
-                    let t = if *clamp { (raw as f32).clamp(0.0, 1.0) } else { raw as f32 };
+                    let t = if *clamp {
+                        (raw as f32).clamp(0.0, 1.0)
+                    } else {
+                        raw as f32
+                    };
                     ramp[i] = t;
                 }
             }
@@ -268,15 +317,36 @@ fn built_lut(table: &ClassTable) -> Vec<[u8; 4]> {
 
 /// Lightweight CPU-side lookup used by picking and inspection so the UI never
 /// has to re-run the GPU-side colour evaluation.
-pub fn cpu_color(cloud: &Cloud, spec: &RenderColorSpec, i: usize, lut_cache: &mut HashMap<String, Vec<[u8; 3]>>) -> [u8; 3] {
+pub fn cpu_color(
+    cloud: &Cloud,
+    spec: &RenderColorSpec,
+    i: usize,
+    lut_cache: &mut HashMap<String, Vec<[u8; 3]>>,
+) -> [u8; 3] {
     match spec {
-        RenderColorSpec::Rgb => cloud.data.rgb.as_ref().map(|c| c[i]).unwrap_or(cloud.meta.fallback_rgb),
+        RenderColorSpec::Rgb => cloud
+            .data
+            .rgb
+            .as_ref()
+            .map(|c| c[i])
+            .unwrap_or(cloud.meta.fallback_rgb),
         RenderColorSpec::Uniform(c) => *c,
         RenderColorSpec::Classification { .. } => {
-            let code = cloud.data.classification.as_ref().map(|c| c[i]).unwrap_or(1);
+            let code = cloud
+                .data
+                .classification
+                .as_ref()
+                .map(|c| c[i])
+                .unwrap_or(1);
             cloud.class_table.color(code)
         }
-        RenderColorSpec::Scalar { attribute, map, min, max, clamp } => {
+        RenderColorSpec::Scalar {
+            attribute,
+            map,
+            min,
+            max,
+            clamp,
+        } => {
             let (values, lo, hi) = scalar_values(cloud, attribute).unwrap_or((vec![], 0.0, 1.0));
             let (rmin, rmax) = if max > min { (*min, *max) } else { (lo, hi) };
             let _ = lut_cache;
@@ -338,7 +408,12 @@ mod tests {
     #[test]
     fn evaluate_classification_variants() {
         let c = make_cloud();
-        let cd = evaluate(&c, &RenderColorSpec::Classification { hide_invisible: true });
+        let cd = evaluate(
+            &c,
+            &RenderColorSpec::Classification {
+                hide_invisible: true,
+            },
+        );
         assert_eq!(cd.variant_enum, ColorVariant::Class as u32);
         assert_eq!(cd.variant[3], 3.0);
         assert_eq!(cd.class_lut.len(), 256);
@@ -361,7 +436,8 @@ mod tests {
     #[test]
     fn scalar_field_values_are_used() {
         let mut c = make_cloud();
-        c.scalar_fields.push(ScalarField::from_values("test", vec![5.0; 100]));
+        c.scalar_fields
+            .push(ScalarField::from_values("test", vec![5.0; 100]));
         let spec = RenderColorSpec::Scalar {
             attribute: ScalarAttribute::Field(0),
             map: ColorMap::Jet,

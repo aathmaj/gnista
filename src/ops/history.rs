@@ -26,7 +26,11 @@ pub struct History {
 
 impl History {
     pub fn new(capacity: usize) -> Self {
-        Self { undo_stack: VecDeque::new(), redo_stack: Vec::new(), capacity: capacity.max(1) }
+        Self {
+            undo_stack: VecDeque::new(),
+            redo_stack: Vec::new(),
+            capacity: capacity.max(1),
+        }
     }
 
     pub fn push(&mut self, cmd: Box<dyn Command + Send>) {
@@ -120,7 +124,11 @@ pub struct RemoveCloud {
 
 impl RemoveCloud {
     pub fn new(id: u64) -> Self {
-        Self { id, stored: None, index_hint: usize::MAX }
+        Self {
+            id,
+            stored: None,
+            index_hint: usize::MAX,
+        }
     }
 }
 

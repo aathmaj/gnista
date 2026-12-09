@@ -1,6 +1,9 @@
 //! Screen-space point picking against the CPU copy of the cloud points.
 
-use super::{camera::Camera, projection::{NEAR, project_point}};
+use super::{
+    camera::Camera,
+    projection::{NEAR, project_point},
+};
 
 /// Result of a picking query.
 #[derive(Clone, Copy, Debug)]
@@ -24,15 +27,22 @@ pub fn pick_nearest(
     let eye = camera.eye();
     let mut best: Option<(u32, f32, f64)> = None;
     let mut check = |i: u32, p: [f64; 3]| {
-        let Some((sx, sy, dist)) = project_point(camera, viewport, p) else { return };
-        if dist <= NEAR as f64 { return; }
+        let Some((sx, sy, dist)) = project_point(camera, viewport, p) else {
+            return;
+        };
+        if dist <= NEAR as f64 {
+            return;
+        }
         let dx = sx - cursor[0];
         let dy = sy - cursor[1];
         let d2 = dx * dx + dy * dy;
-        if d2 > radius_px * radius_px { return; }
+        if d2 > radius_px * radius_px {
+            return;
+        }
         let hit_rank = d2;
         if best.is_none_or(|(_, bd2, _)| hit_rank < bd2) {
-            let wd = ((p[0] - eye[0]).powi(2) + (p[1] - eye[1]).powi(2) + (p[2] - eye[2]).powi(2)).sqrt();
+            let wd = ((p[0] - eye[0]).powi(2) + (p[1] - eye[1]).powi(2) + (p[2] - eye[2]).powi(2))
+                .sqrt();
             best = Some((i, hit_rank, wd));
         }
     };

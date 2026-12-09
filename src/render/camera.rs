@@ -4,7 +4,7 @@
 
 use std::f64::consts::PI;
 
-use super::{projection::Projection};
+use super::projection::Projection;
 
 /// How the mouse drags mapped onto the viewport move the camera.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,7 +86,11 @@ impl Camera {
         let d = [pivot[0] - eye[0], pivot[1] - eye[1], pivot[2] - eye[2]];
         let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
         self.distance = len.max(1e-9);
-        let f = [d[0] / len.max(1e-9), d[1] / len.max(1e-9), d[2] / len.max(1e-9)];
+        let f = [
+            d[0] / len.max(1e-9),
+            d[1] / len.max(1e-9),
+            d[2] / len.max(1e-9),
+        ];
         self.pitch = f[2].clamp(-1.0, 1.0).asin();
         self.yaw = f[1].atan2(f[0]);
     }
@@ -149,12 +153,12 @@ impl Camera {
     /// Sets the standard view (1 = top, 2 = front, 3 = right, 4 = bottom, 5 = back, 6 = left).
     pub fn set_standard_view(&mut self, n: u8) {
         let (yaw, pitch) = match n {
-            1 => (0.0, PI * 0.5 - 0.001), // top
-            2 => (PI * 0.5, 0.0),         // front (looking +Y)
-            3 => (0.0, 0.0),              // right (looking +X)
+            1 => (0.0, PI * 0.5 - 0.001),  // top
+            2 => (PI * 0.5, 0.0),          // front (looking +Y)
+            3 => (0.0, 0.0),               // right (looking +X)
             4 => (0.0, -PI * 0.5 + 0.001), // bottom
-            5 => (-PI * 0.5, 0.0),        // back (looking -Y)
-            6 => (PI, 0.0),               // left (looking -X)
+            5 => (-PI * 0.5, 0.0),         // back (looking -Y)
+            6 => (PI, 0.0),                // left (looking -X)
             _ => return,
         };
         self.yaw = yaw;
@@ -181,7 +185,9 @@ mod tests {
         let mut c = Camera::default();
         c.look_at([1.0, 2.0, 3.0], [0.0, 0.0, 0.0]);
         let e = c.eye();
-        assert!((e[0] - 1.0).abs() < 1e-9 && (e[1] - 2.0).abs() < 1e-9 && (e[2] - 3.0).abs() < 1e-9);
+        assert!(
+            (e[0] - 1.0).abs() < 1e-9 && (e[1] - 2.0).abs() < 1e-9 && (e[2] - 3.0).abs() < 1e-9
+        );
         let f = c.forward();
         assert!((f[0] + 1.0 / 14f64.sqrt()).abs() < 1e-6);
     }
@@ -189,7 +195,10 @@ mod tests {
     #[test]
     fn frame_box_keeps_points_inside() {
         let mut c = Camera::default();
-        c.frame_box([500_000.0, 4_000_000.0, 10.0], [500_020.0, 4_000_010.0, 16.0]);
+        c.frame_box(
+            [500_000.0, 4_000_000.0, 10.0],
+            [500_020.0, 4_000_010.0, 16.0],
+        );
         assert!((c.pivot[0] - 500_010.0).abs() < 1e-6);
         assert!(c.distance > 5.0);
     }
@@ -212,7 +221,9 @@ mod tests {
         assert_eq!(dirs.len(), 6);
         for i in 0..6 {
             for j in (i + 1)..6 {
-                let d = (dirs[i][0] - dirs[j][0]).abs() + (dirs[i][1] - dirs[j][1]).abs() + (dirs[i][2] - dirs[j][2]).abs();
+                let d = (dirs[i][0] - dirs[j][0]).abs()
+                    + (dirs[i][1] - dirs[j][1]).abs()
+                    + (dirs[i][2] - dirs[j][2]).abs();
                 assert!(d > 0.5, "views {i} and {j} too close");
             }
         }

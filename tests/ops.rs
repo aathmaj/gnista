@@ -7,12 +7,12 @@ use pointforge::cloud::{Cloud, CloudData, DbTree, RenderColorSpec};
 use pointforge::job::Progress;
 use pointforge::ops::distance::{c2c_distances, density, roughness};
 use pointforge::ops::filters::{
-    random_subsample, radius_outlier_filter, sor_filter, spatial_subsample, voxel_subsample,
+    radius_outlier_filter, random_subsample, sor_filter, spatial_subsample, voxel_subsample,
 };
 use pointforge::ops::history::{AddCloud, History};
 use pointforge::ops::measure::{Angle, Polyline, Segment};
-use pointforge::ops::normals::{estimate_normals, ransac_planes, NormalOptions};
-use pointforge::ops::registration::{icp, Transform};
+use pointforge::ops::normals::{NormalOptions, estimate_normals, ransac_planes};
+use pointforge::ops::registration::{Transform, icp};
 use pointforge::ops::selection;
 
 fn progress() -> std::sync::Arc<Progress> {
@@ -33,12 +33,19 @@ fn voxel_subsample_keeps_one_point_per_cell() {
     let data = common::plane(10_000, 1);
     let keep = voxel_subsample(&data, 1.0, &progress()).expect("voxel");
     assert!(!keep.is_empty());
-    assert!(keep.len() < data.len(), "1 m voxels must decimate 20 m of cloud");
+    assert!(
+        keep.len() < data.len(),
+        "1 m voxels must decimate 20 m of cloud"
+    );
     // No two kept points may share a voxel.
     let mut cells: std::collections::HashSet<(i64, i64, i64)> = std::collections::HashSet::new();
     for &i in &keep {
         let p = data.point(i as usize);
-        let key = ((p[0] / 1.0).floor() as i64, (p[1] / 1.0).floor() as i64, (p[2] / 1.0).floor() as i64);
+        let key = (
+            (p[0] / 1.0).floor() as i64,
+            (p[1] / 1.0).floor() as i64,
+            (p[2] / 1.0).floor() as i64,
+        );
         assert!(cells.insert(key), "two points kept in the same voxel");
     }
 }
@@ -51,7 +58,11 @@ fn spatial_and_random_subsamples_respect_their_parameters() {
 
     let random = random_subsample(&data, 0.25, 42, &progress()).expect("random");
     let expected = 1_250.0;
-    assert!((random.len() as f64 - expected).abs() < expected * 0.1, "got {}", random.len());
+    assert!(
+        (random.len() as f64 - expected).abs() < expected * 0.1,
+        "got {}",
+        random.len()
+    );
 }
 
 #[test]
@@ -78,7 +89,10 @@ fn statistical_outlier_removal_drops_far_fliers() {
     let keep = sor_filter(&data, 12, 2.5, 0.5, &progress()).expect("sor");
     assert!(keep.len() >= 3_900, "SOR removed too much: {}", keep.len());
     for flier in 4_000..data.len() {
-        assert!(!keep.contains(&(flier as u32)), "flier {flier} survived SOR");
+        assert!(
+            !keep.contains(&(flier as u32)),
+            "flier {flier} survived SOR"
+        );
     }
 }
 
@@ -88,30 +102,44 @@ fn radius_outlier_removal_drops_isolated_points() {
     data.push_point([500_123.0, 4_100_456.0, 90.0]);
     let lone = data.len() - 1;
     let keep = radius_outlier_filter(&data, 1.0, 3, &progress()).expect("ror");
-    assert!(!keep.contains(&(lone as u32)), "the isolated point must be removed");
+    assert!(
+        !keep.contains(&(lone as u32)),
+        "the isolated point must be removed"
+    );
     assert!(keep.len() > 3_800);
 }
 
 #[test]
 fn pca_normals_of_a_tilted_plane_point_along_its_normal() {
     let data = common::plane(3_000, 7);
-    let opts = NormalOptions { k: 16, radius: 1.5, orient_towards: Some([500_000.0, 4_100_000.0, 200.0]) };
+    let opts = NormalOptions {
+        k: 16,
+        radius: 1.5,
+        orient_towards: Some([500_000.0, 4_100_000.0, 200.0]),
+    };
     let normals = estimate_normals(&data, &opts, &progress()).expect("normals");
     assert_eq!(normals.normals.len(), data.len());
     // The synthetic plane is z = 0.5x - 0.25y, so the normal is (-0.5, 0.25, 1)/|.|
     let expect = [-0.5f64, 0.25, 1.0];
     let len = (expect[0] * expect[0] + expect[1] * expect[1] + expect[2] * expect[2]).sqrt();
-    let valid: Vec<usize> = (0..normals.valid.len()).filter(|i| normals.valid[*i] == 1).collect();
+    let valid: Vec<usize> = (0..normals.valid.len())
+        .filter(|i| normals.valid[*i] == 1)
+        .collect();
     assert!(valid.len() > data.len() / 2, "too few valid normals");
     let mut agree = 0;
     for &i in &valid {
         let n = normals.normals[i];
-        let dot = (n[0] as f64 * expect[0] + n[1] as f64 * expect[1] + n[2] as f64 * expect[2]) / len;
+        let dot =
+            (n[0] as f64 * expect[0] + n[1] as f64 * expect[1] + n[2] as f64 * expect[2]) / len;
         if dot.abs() > 0.95 {
             agree += 1;
         }
     }
-    assert!(agree as f64 > valid.len() as f64 * 0.9, "{agree}/{} normals agree", valid.len());
+    assert!(
+        agree as f64 > valid.len() as f64 * 0.9,
+        "{agree}/{} normals agree",
+        valid.len()
+    );
 }
 
 #[test]
@@ -120,8 +148,16 @@ fn ransac_finds_the_dominant_plane() {
     let planes = ransac_planes(&data, 0.05, 200, 0.3, 3, 9, &progress()).expect("ransac");
     assert!(!planes.is_empty());
     let (plane, inliers) = &planes[0];
-    assert!(inliers.len() > data.len() * 9 / 10, "only {} inliers", inliers.len());
-    assert!((plane.normal[2].abs() - 0.87).abs() < 0.1, "normal {:#?}", plane.normal);
+    assert!(
+        inliers.len() > data.len() * 9 / 10,
+        "only {} inliers",
+        inliers.len()
+    );
+    assert!(
+        (plane.normal[2].abs() - 0.87).abs() < 0.1,
+        "normal {:#?}",
+        plane.normal
+    );
 }
 
 #[test]
@@ -146,7 +182,11 @@ fn icp_recovers_a_small_translation() {
     // surface normal: the direction a real scan-to-scan offset would show.
     let normal: [f64; 3] = [-0.5, 0.25, 1.0];
     let len = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
-    let offset = [normal[0] / len * 0.3, normal[1] / len * 0.3, normal[2] / len * 0.3];
+    let offset = [
+        normal[0] / len * 0.3,
+        normal[1] / len * 0.3,
+        normal[2] / len * 0.3,
+    ];
     let moved = with_offset(reference.clone(), offset);
     let report = icp(
         &moved,
@@ -159,7 +199,10 @@ fn icp_recovers_a_small_translation() {
         false,
     )
     .expect("icp");
-    assert!(report.rms_after <= report.rms_before, "ICP made things worse");
+    assert!(
+        report.rms_after <= report.rms_before,
+        "ICP made things worse"
+    );
     assert!(report.rms_after < 0.02, "RMS {} too high", report.rms_after);
     assert!(report.pairs > 1_000, "only {} pairs", report.pairs);
     let residual = report.transform.apply(offset);
@@ -171,8 +214,20 @@ fn icp_recovers_a_small_translation() {
 fn icp_reports_an_error_for_disjoint_clouds() {
     let a = common::plane(200, 12);
     let b = with_offset(common::plane(200, 13), [1_000.0, 0.0, 0.0]);
-    let result = icp(&a, &b, 5, 1e-6, Transform::default(), &progress(), 200, false);
-    assert!(result.is_err(), "a hopeless seed must be reported, not silently accepted");
+    let result = icp(
+        &a,
+        &b,
+        5,
+        1e-6,
+        Transform::default(),
+        &progress(),
+        200,
+        false,
+    );
+    assert!(
+        result.is_err(),
+        "a hopeless seed must be reported, not silently accepted"
+    );
 }
 
 #[test]

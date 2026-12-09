@@ -88,6 +88,9 @@ pub struct ImportOptions {
 
 impl Default for ImportOptions {
     fn default() -> Self {
-        Self { ascii: Default::default(), voxel_points: crate::octree::DEFAULT_VOXEL_POINTS }
+        Self {
+            ascii: Default::default(),
+            voxel_points: crate::octree::DEFAULT_VOXEL_POINTS,
+        }
     }
 }

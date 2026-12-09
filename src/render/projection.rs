@@ -16,7 +16,11 @@ pub const NEAR: f32 = 0.02;
 /// Builds a right-handed perspective matrix with reversed-Z disabled and a
 /// depth range of `[0, 1]` (wgpu convention).
 pub fn perspective(fov_y_rad: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
-    let aspect = if aspect.is_finite() && aspect > 0.0 { aspect } else { 1.0 };
+    let aspect = if aspect.is_finite() && aspect > 0.0 {
+        aspect
+    } else {
+        1.0
+    };
     let f = 1.0 / (fov_y_rad * 0.5).tan();
     let nf = 1.0 / (near - far);
     Mat4::from_cols(
@@ -29,8 +33,16 @@ pub fn perspective(fov_y_rad: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
 
 /// Builds an orthographic matrix from a world-space view height.
 pub fn orthographic(view_height: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
-    let aspect = if aspect.is_finite() && aspect > 0.0 { aspect } else { 1.0 };
-    let h = if view_height.is_finite() && view_height > 0.0 { view_height } else { 1.0 };
+    let aspect = if aspect.is_finite() && aspect > 0.0 {
+        aspect
+    } else {
+        1.0
+    };
+    let h = if view_height.is_finite() && view_height > 0.0 {
+        view_height
+    } else {
+        1.0
+    };
     let w = h * aspect;
     Mat4::from_cols(
         Vec4::new(2.0 / w, 0.0, 0.0, 0.0),
@@ -174,7 +186,14 @@ mod tests {
     #[test]
     fn project_behind_camera_is_none() {
         let c = crate::render::camera::Camera::default();
-        assert!(project_point(&c, [800.0, 600.0], [c.eye()[0], c.eye()[1], c.eye()[2] - 100.0]).is_none());
+        assert!(
+            project_point(
+                &c,
+                [800.0, 600.0],
+                [c.eye()[0], c.eye()[1], c.eye()[2] - 100.0]
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -188,10 +207,16 @@ mod tests {
         let v = [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
         let t = v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
         let closest = [o[0] + d[0] * t, o[1] + d[1] * t, o[2] + d[2] * t];
-        let err = ((closest[0] - p[0]).powi(2) + (closest[1] - p[1]).powi(2) + (closest[2] - p[2]).powi(2)).sqrt();
+        let err = ((closest[0] - p[0]).powi(2)
+            + (closest[1] - p[1]).powi(2)
+            + (closest[2] - p[2]).powi(2))
+        .sqrt();
         // `project_point` reports pixels as `f32`, so the re-unprojected ray picks
         // up a sub-pixel tangential offset (a few centimetres at camera scale).
         let depth = (p[0] - o[0]) * d[0] + (p[1] - o[1]) * d[1] + (p[2] - o[2]) * d[2];
-        assert!(err < 1e-2 + 1e-3 * depth.abs(), "err {err} o={o:?} d={d:?} px=({x},{y})");
+        assert!(
+            err < 1e-2 + 1e-3 * depth.abs(),
+            "err {err} o={o:?} d={d:?} px=({x},{y})"
+        );
     }
 }
