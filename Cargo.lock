@@ -2646,6 +2646,7 @@ dependencies = [
  "epaint",
  "glam 0.34.3",
  "las 0.11.2",
+ "naga",
  "nalgebra",
  "ply-rs",
  "rayon",

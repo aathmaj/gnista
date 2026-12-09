@@ -22,7 +22,9 @@ struct Cloud {
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(1) @binding(0) var<uniform> cloud: Cloud;
 
-@group(0) @binding(1) var depth_tex: texture_depth_2d;
+// Group 2 is the depth target of the single-pass EDL: the texture is
+// re-read through `textureLoad`, so no sampler is needed here.
+@group(2) @binding(0) var depth_tex: texture_depth_2d;
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
@@ -79,14 +81,16 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     var factor = 1.0;
     if (frame.flags.x > 0.5) {
         let radius = max(frame.viewport.w, 0.5);
-        let here = depth_of(floor(gl_FragCoord.xy));
+        // In the fragment stage the vertex `position` builtin holds the
+        // framebuffer coordinate; WGSL has no `gl_FragCoord`.
+        let here = depth_of(floor(in.position.xy));
         var sum = 0.0;
         var k = 0;
         loop {
             if (k >= 8) { break; }
             let a = f32(k) * 0.78539816;
             let o = vec2<f32>(cos(a), sin(a)) * radius;
-            let there = depth_of(floor(gl_FragCoord.xy + o));
+            let there = depth_of(floor(in.position.xy + o));
             sum = sum + clamp(((here - there) * 100.0) / max(here, 1e-5), -1.0, 1.0);
             k = k + 1;
         }
