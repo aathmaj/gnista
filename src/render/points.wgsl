@@ -1,0 +1,107 @@
+// Point splats with Eye-Dome Lighting.
+//
+// Every point is drawn as an instanced quad shaded into an antialiased disc.
+// The first EDL pass only writes @depth@; the second one composites the splats
+// and shades them from the depth gradient of the 8 neighbours sampled around
+// the fragment (the classic CloudCompare EDL formulation).
+
+struct Frame {
+    view_proj: mat4x4<f32>,
+    eye_hi: vec4<f32>,
+    eye_lo: vec4<f32>,
+    viewport: vec4<f32>,
+    flags: vec4<f32>,
+};
+
+struct Cloud {
+    origin_hi: vec4<f32>,
+    origin_lo: vec4<f32>,
+    params: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> frame: Frame;
+@group(1) @binding(0) var<uniform> cloud: Cloud;
+
+@group(0) @binding(1) var depth_tex: texture_depth_2d;
+
+struct VertexOut {
+    @builtin(position) position: vec4<f32>,
+    @location(0) colour: vec4<f32>,
+    @location(1) uv: vec2<f32>,
+};
+
+// Instanced attributes: one point per instance.
+struct Point {
+    @location(0) pos: vec3<f32>,
+    @location(1) colour: vec4<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vi: u32, p: Point) -> VertexOut {
+    var corners = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(1.0, -1.0),
+        vec2<f32>(1.0, 1.0),
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(1.0, 1.0),
+        vec2<f32>(-1.0, 1.0),
+    );
+    let corner = corners[vi];
+    // Relative-to-eye: the cloud origin travels as a high/low f32 split so the
+    // rounding happens in the shader after the subtraction.
+    let origin = cloud.origin_hi.xyz + cloud.origin_lo.xyz;
+    let clip = frame.view_proj * vec4<f32>(p.pos + origin, 1.0);
+    if (clip.w <= 0.0001) {
+        var hidden: VertexOut;
+        hidden.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+        hidden.colour = vec4<f32>(0.0);
+        hidden.uv = corner;
+        return hidden;
+    }
+    let ndc = clip.xyz / clip.w;
+    let size_px = max(frame.flags.y, 1.0);
+    let grow = size_px * 2.0 / max(frame.viewport.xy, vec2<f32>(1.0));
+    var out: VertexOut;
+    out.position = vec4<f32>(ndc.xy + corner * grow * 0.5, ndc.z, 1.0);
+    out.colour = p.colour;
+    out.uv = corner;
+    return out;
+};
+
+@fragment
+fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
+    // Antialiased circular splat: fade the outer rim smoothly.
+    let d = length(in.uv);
+    let aa = 1.0 - smoothstep(0.6, 1.0, d);
+    if (aa <= 0.02) {
+        discard;
+    }
+    var factor = 1.0;
+    if (frame.flags.x > 0.5) {
+        let radius = max(frame.viewport.w, 0.5);
+        let here = depth_of(floor(gl_FragCoord.xy));
+        var sum = 0.0;
+        var k = 0;
+        loop {
+            if (k >= 8) { break; }
+            let a = f32(k) * 0.78539816;
+            let o = vec2<f32>(cos(a), sin(a)) * radius;
+            let there = depth_of(floor(gl_FragCoord.xy + o));
+            sum = sum + clamp(((here - there) * 100.0) / max(here, 1e-5), -1.0, 1.0);
+            k = k + 1;
+        }
+        factor = clamp(exp(-sum * frame.viewport.z), 0.25, 1.0);
+    }
+    let rgb = in.colour.rgb * factor;
+    return vec4<f32>(rgb, aa);
+};
+
+// Depth of a texel of the first-pass depth target (normalised 0..1).
+fn depth_of(px: vec2<f32>) -> f32 {
+    let dims = vec2<i32>(textureDimensions(depth_tex));
+    if (dims.x <= 0 || dims.y <= 0) {
+        return 0.5;
+    }
+    let p = clamp(vec2<i32>(px), vec2<i32>(0, 0), dims - vec2<i32>(1, 1));
+    return textureLoad(depth_tex, p, 0);
+};

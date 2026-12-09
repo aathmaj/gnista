@@ -1,0 +1,4 @@
+/target
+/.pointforge-scratch
+*.pdb
+.DS_Store

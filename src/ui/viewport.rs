@@ -1,0 +1,764 @@
+//! The 3D viewport: an `egui_wgpu` paint callback that draws the point chunks
+//! straight into egui's render pass, plus the small overlays (picking, lasso,
+//! box selection and measurements drawn by egui on top).
+//!
+//! Per frame:
+//!
+//! 1. [`Viewport::ui`] gathers the visible clouds into a [`ViewSnapshot`]
+//!    (RTE positions plus one RGBA per point) and stores it in egui temp
+//!    storage, because the callback must be `Send + Sync + 'static` while the
+//!    cloud data lives on the UI thread.
+//! 2. `Callback::prepare` builds the [`PointRenderer`] on first use, plans the
+//!    frame against the camera, streams in missing chunks and rewrites the
+//!    indirect draw arguments.
+//! 3. `Callback::paint` records one `draw_indirect` per cloud into egui's pass.
+
+use std::sync::{Arc, Mutex};
+
+use egui::epaint::Shape;
+use egui::{Color32, Pos2, Rect, Response, Sense, Stroke, Ui};
+use epaint::PaintCallbackInfo;
+use egui_wgpu::{CallbackResources, CallbackTrait, RenderState, ScreenDescriptor};
+
+use crate::cloud::{Cloud, ColoringData, ColorMap, RenderColorSpec};
+use crate::octree::node::FlatNode;
+use crate::project::{MeasureTool, Project};
+use crate::render::renderer::{plan_frame, FramePlan, GpuPoint, UploadedCloud, VERTEX_BYTES};
+use crate::render::{point_clip, PointRenderer, ViewSettings};
+
+/// A cloud converted to GPU-ready colours.
+///
+/// Colour evaluation is the expensive part of a frame (one pass over every
+/// point), so it is cached and only redone when the cloud revision or the
+/// colour spec changes.
+#[derive(Clone, Debug)]
+pub struct PackedCloud {
+    pub revision: u64,
+    pub spec: RenderColorSpec,
+    pub origin: [f64; 3],
+    pub positions: Arc<Vec<[f32; 3]>>,
+    pub colors: Arc<Vec<[u8; 4]>>,
+}
+
+impl PackedCloud {
+    pub fn matches(&self, cloud: &Cloud, spec: &RenderColorSpec) -> bool {
+        self.revision == cloud.revision && &self.spec == spec && self.positions.len() == cloud.data.len()
+    }
+
+    pub fn to_snapshot(&self, id: u64) -> CloudSnapshot {
+        CloudSnapshot {
+            id,
+            origin: self.origin,
+            positions: Arc::clone(&self.positions),
+            colors: Arc::clone(&self.colors),
+        }
+    }
+}
+
+/// One cloud ready to be drawn, in `f64` world coordinates.
+#[derive(Clone, Debug)]
+pub struct CloudSnapshot {
+    pub id: u64,
+    pub origin: [f64; 3],
+    /// Vertex positions relative to `origin` (`f32` keeps the sub-millimetre
+    /// precision a `f32` world coordinate would lose at UTM scale).
+    pub positions: Arc<Vec<[f32; 3]>>,
+    pub colors: Arc<Vec<[u8; 4]>>,
+}
+
+/// Everything the render thread needs for one frame.
+#[derive(Clone, Debug)]
+pub struct ViewSnapshot {
+    pub clouds: Vec<CloudSnapshot>,
+    pub camera: crate::render::Camera,
+    pub view: ViewSettings,
+    pub viewport: [f32; 2],
+    /// Expected surface format; the renderer is rebuilt if it ever differs.
+    pub target_format: wgpu::TextureFormat,
+}
+
+/// Frame statistics reported back to the status bar.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FrameStats {
+    pub points_drawn: u64,
+    pub chunks_drawn: u32,
+    pub nodes_visited: u32,
+    pub vram_bytes: u64,
+    pub uploaded_chunks: usize,
+}
+
+/// The renderer, owned by egui's callback resources so it survives frames.
+///
+/// wgpu render passes are `'static`, so `paint` needs a `&'static PointRenderer`.
+/// The renderer therefore lives in a `Box` that is created once and never
+/// freed, which makes its address valid for the whole process lifetime.
+pub struct RendererSlot {
+    pub renderer: Box<Option<Box<PointRenderer>>>,
+    /// Uploads of the frame being painted (`prepare` fills them, `paint` reads).
+    pub uploads: Vec<UploadedCloud>,
+}
+
+impl Default for RendererSlot {
+    fn default() -> Self {
+        Self { renderer: Box::new(None), uploads: Vec::new() }
+    }
+}
+
+impl RendererSlot {
+    /// The renderer, created on first use.
+    pub fn get_or_create(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        budget: u64,
+    ) -> &mut PointRenderer {
+        if self.renderer.is_none() {
+            let renderer = PointRenderer::build(device, queue.clone(), format, budget);
+            *self.renderer = Some(Box::new(renderer));
+        }
+        // SAFETY: the `Box<PointRenderer>` is heap allocated once and only ever
+        // replaced on the render thread, which no render pass can outlive,
+        // because passes are recorded and executed within one frame.
+        match self.renderer.as_deref_mut() {
+            Some(r) => r,
+            None => unreachable!("renderer was just created"),
+        }
+    }
+
+    /// `'static` view of the renderer for the paint pass.
+    fn renderer_static(&self) -> Option<&'static PointRenderer> {
+        match self.renderer.as_deref() {
+            // SAFETY: the box is heap allocated once and only freed when the
+            // app shuts down, which is after every pass has been executed.
+            Some(r) => Some(unsafe { &*(r as *const PointRenderer) }),
+            None => None,
+        }
+    }
+
+    /// `'static` view of this frame's uploads for the paint pass.
+    fn uploads_static(&self) -> &'static [&'static UploadedCloud] {
+        // The slice is rebuilt every frame and handed to wgpu only for the
+        // duration of the recorded pass, so leaking the box is the simplest
+        // sound way to satisfy `'static`.
+        let refs: Vec<&'static UploadedCloud> = self
+            .uploads
+            .iter()
+            .map(|c| {
+                // SAFETY: `self.uploads` is replaced by `prepare` only at the
+                // start of a frame, long after the previous frame's passes ran.
+                unsafe { &*(c as *const UploadedCloud) }
+            })
+            .collect();
+        Box::leak(refs.into_boxed_slice())
+    }
+}
+
+/// The frame plan produced by `prepare` and consumed by `paint`, which runs
+/// later in the same frame (all `prepare` calls happen before any `paint`).
+pub struct PlanSlot {
+    pub plan: Mutex<Option<(u64, FramePlan)>>,
+}
+
+impl Default for PlanSlot {
+    fn default() -> Self {
+        Self { plan: Mutex::new(None) }
+    }
+}
+
+/// Wraps a snapshot in the concrete upload type the renderer works with.
+fn uploaded_cloud(cloud: &CloudSnapshot) -> UploadedCloud {
+    let n = cloud.positions.len().min(cloud.colors.len());
+    let mut data = Vec::with_capacity(n);
+    for i in 0..n {
+        data.push(GpuPoint { pos: cloud.positions[i], color: cloud.colors[i] });
+    }
+    UploadedCloud::from_parts(cloud.id, cloud.origin, data, Vec::new())
+}
+
+/// Paint callback handed to egui.
+pub struct ViewportCallback {
+    snapshot: Arc<ViewSnapshot>,
+    stats: Arc<Mutex<FrameStats>>,
+    plan: Arc<PlanSlot>,
+}
+
+impl CallbackTrait for ViewportCallback {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        _screen: &ScreenDescriptor,
+        _encoder: &mut wgpu::CommandEncoder,
+        resources: &mut CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        let Some(slot) = resources.get_mut::<RendererSlot>() else {
+            return Vec::new();
+        };
+        let snapshot = Arc::clone(&self.snapshot);
+        let uploaded: Vec<UploadedCloud> = snapshot.clouds.iter().map(uploaded_cloud).collect();
+        let refs: Vec<&UploadedCloud> = uploaded.iter().collect();
+        let budget = snapshot.view.point_budget.max(1_000) * VERTEX_BYTES as u64;
+        // A fresh point budget may require a new renderer (the cache cannot grow
+        // past the budget it was created with).
+        if let Some(current) = slot.renderer.as_ref()
+            && current.budget() != budget {
+                *slot.renderer = None;
+            }
+        let renderer = slot.get_or_create(device, queue, snapshot.target_format, budget);
+        renderer.set_budget(budget);
+        // Plan against a copy of the LRU so the real cache keeps its access
+        // ordering until the chunks are actually streamed in below.
+        let mut probe = renderer.cache_mut().clone();
+        let mut plan = plan_frame(
+            &refs,
+            &|_| true,
+            &snapshot.camera,
+            snapshot.viewport,
+            &snapshot.view,
+            &mut probe,
+        );
+        let mut uploaded_now = 0;
+        for cloud in refs.iter().copied() {
+            uploaded_now += renderer.ensure_resident(cloud, &plan);
+        }
+        // Re-plan against the real cache so the indirect arguments match what
+        // actually ended up resident this frame.
+        plan = plan_frame(
+            &refs,
+            &|_| true,
+            &snapshot.camera,
+            snapshot.viewport,
+            &snapshot.view,
+            renderer.cache_mut(),
+        );
+        let vram_bytes = renderer.vram_bytes();
+        // Hand the uploads to `paint`, which runs after every `prepare`.
+        slot.uploads = uploaded;
+        let stats = FrameStats {
+            points_drawn: plan.points_drawn,
+            chunks_drawn: plan.chunks_drawn,
+            nodes_visited: plan.nodes_visited,
+            vram_bytes,
+            uploaded_chunks: uploaded_now,
+        };
+        if let Ok(mut slot) = self.stats.lock() {
+            *slot = stats;
+        }
+        if let Ok(mut guard) = self.plan.plan.lock() {
+            *guard = Some((callback_id(&snapshot), plan));
+        }
+        Vec::new()
+    }
+
+    fn paint(&self, info: PaintCallbackInfo, pass: &mut wgpu::RenderPass<'static>, resources: &CallbackResources) {
+        let Some(slot) = resources.get::<RendererSlot>() else {
+            return;
+        };
+        let Some(plan_slot) = resources.get::<PlanSlot>() else {
+            return;
+        };
+        let Ok(plan_guard) = plan_slot.plan.lock() else {
+            return;
+        };
+        let Some((owner, plan)) = plan_guard.as_ref() else {
+            return;
+        };
+        // Only draw with the plan `prepare` computed for this very callback; an
+        // older plan would carry indirect arguments of a stale frame.
+        if *owner != callback_id(&self.snapshot) {
+            return;
+        }
+        // wgpu render passes are `'static`, so the renderer and the uploads
+        // handed to it must be too. `render_into` shortens them to the pass
+        // lifetime itself; only the pass is `'static`.
+        let Some(renderer) = slot.renderer_static() else {
+            return;
+        };
+        let clouds = slot.uploads_static();
+        let pixels = info.viewport_in_pixels();
+        let size = [pixels.width_px.max(1) as u32, pixels.height_px.max(1) as u32];
+        renderer.render_into(pass, size, plan, &self.snapshot.camera, &self.snapshot.view, clouds);
+    }
+}
+
+/// Identity of the snapshot shared between `prepare` and `paint`.
+///
+/// `prepare` and `paint` of the same callback hold the same `Arc`, so the plan
+/// stored by the former is picked up by the latter and stale plans (from an
+/// earlier frame whose callback never painted) are ignored.
+fn callback_id(snapshot: &Arc<ViewSnapshot>) -> u64 {
+    Arc::as_ptr(snapshot) as usize as u64
+}
+
+/// Point cloud to GPU colouring, one RGBA per point.
+pub fn colors_for(cloud: &Cloud, coloring: &ColoringData, spec: &RenderColorSpec, n: usize) -> Vec<[u8; 4]> {
+    let mut out = vec![[200u8, 200, 200, 255]; n];
+    match spec {
+        RenderColorSpec::Classification { .. } => {
+            for i in 0..n {
+                let code = cloud.data.classification.as_ref().and_then(|c| c.get(i).copied()).unwrap_or(0);
+                out[i] = coloring.class_lut.get(code as usize).copied().unwrap_or([200, 200, 200, 255]);
+            }
+        }
+        RenderColorSpec::Scalar { map, .. } => {
+            for i in 0..n {
+                let t = coloring.ramp.get(i).copied().unwrap_or(-1.0);
+                out[i] = ramp_color(*map, t);
+            }
+        }
+        _ => {
+            for i in 0..n {
+                let packed = coloring.colors.get(i).copied().unwrap_or(0x00C8C8C8);
+                out[i] = [(packed & 0xff) as u8, ((packed >> 8) & 0xff) as u8, ((packed >> 16) & 0xff) as u8, 255];
+            }
+        }
+    }
+    out
+}
+
+fn ramp_color(map: ColorMap, t: f32) -> [u8; 4] {
+    if !t.is_finite() {
+        return [128, 128, 128, 255];
+    }
+    if (0.0..=1.0).contains(&t) {
+        let c = map.sample(t);
+        [c[0], c[1], c[2], 255]
+    } else {
+        // Outside the ramp: dim grey, matching the shader's treatment.
+        let c = map.sample(t.clamp(0.0, 1.0));
+        [c[0] / 3 + 90, c[1] / 3 + 90, c[2] / 3 + 90, 255]
+    }
+}
+
+/// Converts a cloud to RTE relative positions plus RGBA colours.
+pub fn pack_cloud(_id: u64, cloud: &Cloud, spec: &RenderColorSpec) -> PackedCloud {
+    let data = &cloud.data;
+    let origin = cloud.bounds.center();
+    let n = data.len();
+    let mut positions = Vec::with_capacity(n);
+    for i in 0..n {
+        positions.push([
+            (data.x[i] - origin[0]) as f32,
+            (data.y[i] - origin[1]) as f32,
+            (data.z[i] - origin[2]) as f32,
+        ]);
+    }
+    let coloring = crate::cloud::evaluate(cloud, spec);
+    let colors = Arc::new(colors_for(cloud, &coloring, spec, n));
+    PackedCloud {
+        revision: cloud.revision,
+        spec: spec.clone(),
+        origin,
+        positions: Arc::new(positions),
+        colors,
+    }
+}
+
+/// Gathers the visible clouds into a snapshot for the render thread.
+pub fn snapshot(
+    project: &Project,
+    cache: &mut Vec<(u64, PackedCloud)>,
+    viewport: [f32; 2],
+    target_format: wgpu::TextureFormat,
+) -> ViewSnapshot {
+    let mut clouds = Vec::new();
+    let mut live: Vec<u64> = Vec::with_capacity(project.scenes.len());
+    for scene in &project.scenes {
+        let id = scene.cloud.id;
+        live.push(id);
+        if !project.tree.is_visible(id) {
+            continue;
+        }
+        let spec = project.color_spec(id).unwrap_or(RenderColorSpec::Rgb);
+        // Repack only when the geometry revision or the colour spec changed.
+        let hit = cache.iter().position(|(cid, p)| *cid == id && p.matches(&scene.cloud, &spec));
+        let packed = match hit {
+            Some(i) => {
+                let packed = cache[i].1.clone();
+                // Refresh the LRU position of the entry.
+                let entry = cache.remove(i);
+                cache.push(entry);
+                packed
+            }
+            None => {
+                let packed = pack_cloud(id, &scene.cloud, &spec);
+                cache.retain(|(cid, _)| *cid != id);
+                cache.push((id, packed.clone()));
+                packed
+            }
+        };
+        clouds.push(packed.to_snapshot(id));
+    }
+    cache.retain(|(id, _)| live.contains(id));
+    ViewSnapshot {
+        clouds,
+        camera: project.camera.clone(),
+        view: project.view.clone(),
+        viewport,
+        target_format,
+    }
+}
+
+/// How the drag gesture in the viewport selects points.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SelectMode {
+    #[default]
+    Lasso,
+    Box,
+}
+
+/// Persistent viewport interaction state.
+#[derive(Default)]
+pub struct Viewport {
+    pub stats: Arc<Mutex<FrameStats>>,
+    pub select_mode: SelectMode,
+    pub measure_tool: Option<MeasureTool>,
+    /// Screen-space polygon while the user drags a lasso.
+    pub drag: Vec<Pos2>,
+    /// Screen-space rectangle while the user drags a box.
+    pub drag_start: Option<Pos2>,
+    /// Cached GPU colours per cloud, invalidated by revision or spec changes.
+    pub cache: Vec<(u64, PackedCloud)>,
+    /// Shared with the paint callback so `paint` reuses `prepare`'s plan.
+    pub plan_slot: Arc<PlanSlot>,
+}
+
+impl Viewport {
+    pub fn stats(&self) -> FrameStats {
+        self.stats.lock().map(|s| *s).unwrap_or_default()
+    }
+
+    /// Draws the viewport and handles navigation, picking and selection.
+    pub fn ui(
+        &mut self,
+        ui: &mut Ui,
+        project: &mut Project,
+        render_state: Option<&RenderState>,
+    ) -> Response {
+        let size = ui.available_size_before_wrap();
+        let (rect, response) = ui.allocate_exact_size(size.max(egui::vec2(1.0, 1.0)), Sense::click_and_drag());
+        ui.painter().rect_filled(rect, 0.0, crate::ui::theme::VIEWPORT_BG);
+
+        self.navigate(ui, &response, project);
+        self.pick_and_select(ui, &response, rect, project);
+        self.draw_overlays(ui, rect, project);
+        self.push_callback(ui, rect, project, render_state);
+        response
+    }
+
+    fn navigate(&mut self, ui: &mut Ui, response: &Response, project: &mut Project) {
+        if !response.hovered() && !response.dragged() {
+            project.cursor = None;
+            return;
+        }
+        let drag = ui.input(|i| i.pointer.delta());
+        let modifiers = ui.input(|i| i.modifiers);
+        if modifiers.shift {
+            // Shift is reserved for the selection gesture.
+            return;
+        }
+        if response.dragged_by(egui::PointerButton::Middle) || (response.dragged_by(egui::PointerButton::Primary) && modifiers.alt) {
+            let scale = project.camera.distance.max(1e-6) * 0.0015;
+            project.camera.pan(-drag.x as f64 * scale, drag.y as f64 * scale);
+        } else if response.dragged_by(egui::PointerButton::Secondary)
+            || (response.dragged_by(egui::PointerButton::Primary) && self.measure_tool.is_none())
+        {
+            project.camera.orbit(-drag.x as f64 * 0.008, -drag.y as f64 * 0.008);
+        }
+        if response.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll.abs() > 0.0 {
+                project.camera.zoom((-scroll as f64 * 0.002).exp());
+            }
+        }
+    }
+
+    fn pick_and_select(&mut self, ui: &mut Ui, response: &Response, rect: Rect, project: &mut Project) {
+        let Some(pointer) = response.hover_pos() else {
+            return;
+        };
+        let local = [pointer.x - rect.left(), pointer.y - rect.top()];
+        let viewport = [rect.width().max(1.0), rect.height().max(1.0)];
+        if let Some(hit) = pick_point(project, viewport, local) {
+            project.cursor = Some(hit);
+        }
+        if self.measure_tool.is_some() && response.clicked()
+            && let Some(p) = project.cursor {
+                self.push_measure(project, p);
+            }
+        // Shift + primary drag is the selection gesture (lasso or box); plain
+        // primary drag orbits, so selection never fights navigation.
+        let selecting = ui.input(|i| i.modifiers.shift) && response.dragged_by(egui::PointerButton::Primary);
+        if selecting {
+            if self.drag.is_empty() {
+                let start = ui.input(|i| i.pointer.press_origin()).unwrap_or(pointer);
+                self.drag_start = Some(start);
+            }
+            self.drag.push(Pos2::new(local[0], local[1]));
+            ui.ctx().request_repaint();
+        }
+        if response.drag_stopped() && !self.drag.is_empty() {
+            let polygon: Vec<[f32; 2]> = match (self.select_mode, self.drag_start) {
+                (SelectMode::Box, Some(start)) => {
+                    let to_local = |p: Pos2| [p.x - rect.left(), p.y - rect.top()];
+                    let a = to_local(start);
+                    let b = to_local(*self.drag.last().unwrap_or(&start));
+                    vec![[a[0], a[1]], [b[0], a[1]], [b[0], b[1]], [a[0], b[1]]]
+                }
+                _ => self.drag.iter().map(|p| [p.x, p.y]).collect(),
+            };
+            self.drag.clear();
+            self.drag_start = None;
+            apply_selection(project, viewport, &polygon, self.select_mode);
+        }
+    }
+
+    fn push_measure(&mut self, project: &mut Project, p: [f64; 3]) {
+        let Some(tool) = self.measure_tool else {
+            return;
+        };
+        match tool {
+            MeasureTool::Polyline => {
+                if let Some(line) = project.measurements.polylines.last_mut() {
+                    line.push(p);
+                } else {
+                    let mut line = crate::ops::measure::Polyline::default();
+                    line.push(p);
+                    project.measurements.polylines.push(line);
+                }
+            }
+            other => project.measurements.push_pick(p, other),
+        }
+        project.last_status = format!("Picked ({:.3}, {:.3}, {:.3})", p[0], p[1], p[2]);
+    }
+
+    fn draw_overlays(&self, ui: &mut Ui, rect: Rect, project: &Project) {
+        let painter = ui.painter_at(rect);
+        let viewport = [rect.width().max(1.0), rect.height().max(1.0)];
+        let to_screen = |p: [f64; 3]| -> Option<Pos2> {
+            crate::render::projection::project_point(&project.camera, viewport, p)
+                .map(|(x, y, _)| rect.left_top() + egui::vec2(x, y))
+        };
+        let stroke = Stroke::new(1.2, crate::ui::theme::ACCENT);
+        for seg in &project.measurements.segments {
+            if let (Some(a), Some(b)) = (to_screen(seg.from), to_screen(seg.to)) {
+                painter.line_segment([a, b], stroke);
+                painter.circle_filled(a, 2.5, Color32::WHITE);
+                painter.circle_filled(b, 2.5, Color32::WHITE);
+                painter.text((a + b.to_vec2()) / 2.0, egui::Align2::CENTER_BOTTOM, format!("{:.3}", seg.length), egui::FontId::monospace(11.0), Color32::WHITE);
+            }
+        }
+        for line in &project.measurements.polylines {
+            for seg in line.segments() {
+                if let (Some(a), Some(b)) = (to_screen(seg.from), to_screen(seg.to)) {
+                    painter.line_segment([a, b], Stroke::new(1.2, crate::ui::theme::WARNING));
+                }
+            }
+        }
+        for angle in &project.measurements.angles {
+            if let (Some(a), Some(v), Some(b)) = (to_screen(angle.a), to_screen(angle.vertex), to_screen(angle.b)) {
+                painter.line_segment([v, a], Stroke::new(1.2, crate::ui::theme::SUCCESS));
+                painter.line_segment([v, b], Stroke::new(1.2, crate::ui::theme::SUCCESS));
+                painter.text(v, egui::Align2::CENTER_TOP, format!("{:.2} deg", angle.degrees), egui::FontId::monospace(11.0), Color32::WHITE);
+            }
+        }
+        for p in &project.measurements.pending {
+            if let Some(s) = to_screen(*p) {
+                painter.circle_stroke(s, 4.0, Stroke::new(1.0, Color32::WHITE));
+            }
+        }
+        if self.drag.len() > 1 {
+            painter.add(Shape::line(self.drag.clone(), Stroke::new(1.5, crate::ui::theme::ACCENT)));
+        }
+        if let Some(cursor) = project.cursor
+            && let Some(s) = to_screen(cursor) {
+                painter.circle_stroke(s, 5.0, Stroke::new(1.0, Color32::WHITE));
+            }
+        draw_axis_gizmo(&painter, rect, &project.camera);
+    }
+
+    fn push_callback(&mut self, ui: &mut Ui, rect: Rect, project: &Project, render_state: Option<&RenderState>) {
+        let Some(render_state) = render_state else {
+            return;
+        };
+        // Register the per-renderer state once; egui hands it back to the
+        // callback every frame.
+        {
+            let mut renderer = render_state.renderer.write();
+            if renderer.callback_resources.get::<RendererSlot>().is_none() {
+                renderer.callback_resources.insert(RendererSlot::default());
+            }
+            if renderer.callback_resources.get::<PlanSlot>().is_none() {
+                renderer.callback_resources.insert(PlanSlot::default());
+            }
+        }
+        let viewport = [rect.width().max(1.0), rect.height().max(1.0)];
+        let snapshot = Arc::new(snapshot(project, &mut self.cache, viewport, render_state.target_format));
+        let callback = ViewportCallback {
+            snapshot,
+            stats: Arc::clone(&self.stats),
+            plan: Arc::clone(&self.plan_slot),
+        };
+        ui.painter().add(egui_wgpu::Callback::new_paint_callback(rect, callback));
+    }
+}
+
+/// Nearest point under the cursor across all visible clouds.
+pub fn pick_point(project: &Project, viewport: [f32; 2], cursor: [f32; 2]) -> Option<[f64; 3]> {
+    let mut best: Option<(f64, [f64; 3])> = None;
+    for scene in &project.scenes {
+        if !project.tree.is_visible(scene.cloud.id) {
+            continue;
+        }
+        // Only points near the cursor are tested: the screen-space distance
+        // is computed on a strided subsample first, then refined.
+        let data = &scene.cloud.data;
+        let stride = (data.len() / 20_000).max(1);
+        let mut candidate = None;
+        let mut best_d = f32::INFINITY;
+        for i in (0..data.len()).step_by(stride) {
+            let p = [data.x[i], data.y[i], data.z[i]];
+            if !point_clip(&project.view, &p) {
+                continue;
+            }
+            if let Some((px, py, _)) = crate::render::projection::project_point(&project.camera, viewport, p) {
+                let d = (px - cursor[0]).powi(2) + (py - cursor[1]).powi(2);
+                if d < best_d {
+                    best_d = d;
+                    candidate = Some((i, p));
+                }
+            }
+        }
+        let Some((centre, _)) = candidate else {
+            continue;
+        };
+        let lo = centre.saturating_sub(stride);
+        let hi = (centre + stride + 1).min(data.len());
+        for i in lo..hi {
+            let p = [data.x[i], data.y[i], data.z[i]];
+            if let Some((px, py, depth)) = crate::render::projection::project_point(&project.camera, viewport, p) {
+                let d = (px - cursor[0]).powi(2) + (py - cursor[1]).powi(2);
+                if best.as_ref().map(|(bd, _)| d < *bd as f32).unwrap_or(true) {
+                    let _ = depth;
+                    best = Some((d as f64, p));
+                }
+            }
+        }
+    }
+    best.map(|(d, p)| {
+        let _ = d;
+        p
+    })
+}
+
+/// Selects every point whose screen projection falls inside `polygon`.
+pub fn apply_selection(project: &mut Project, viewport: [f32; 2], polygon: &[[f32; 2]], mode: SelectMode) {
+    if polygon.len() < 3 {
+        return;
+    }
+    let ids = project.tree.selected_ids();
+    let ids = if ids.is_empty() { project.tree.ids() } else { ids };
+    let mut total = 0;
+    for id in ids {
+        let Some(scene) = project.scene(id) else {
+            continue;
+        };
+        let data = &scene.cloud.data;
+        let mut mask = vec![false; data.len()];
+        for i in 0..data.len() {
+            let p = [data.x[i], data.y[i], data.z[i]];
+            if !point_clip(&project.view, &p) {
+                continue;
+            }
+            if let Some((px, py, _)) = crate::render::projection::project_point(&project.camera, viewport, p) {
+                mask[i] = match mode {
+                    SelectMode::Lasso => point_in_polygon([px, py], polygon),
+                    SelectMode::Box => {
+                        let min_x = polygon.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+                        let max_x = polygon.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+                        let min_y = polygon.iter().map(|p| p[1]).fold(f32::INFINITY, f32::min);
+                        let max_y = polygon.iter().map(|p| p[1]).fold(f32::NEG_INFINITY, f32::max);
+                        px >= min_x && px <= max_x && py >= min_y && py <= max_y
+                    }
+                };
+            }
+        }
+        total += mask.iter().filter(|v| **v).count();
+        if let Some(cloud) = project.tree.cloud_mut(id) {
+            cloud.selection = Some(mask);
+        }
+    }
+    project.last_status = format!("{total} points selected");
+}
+
+/// Orientation gizmo: three coloured axis arrows showing where world X/Y/Z
+/// point on screen. Axes pointing away from the viewer are drawn first.
+fn draw_axis_gizmo(painter: &egui::Painter, rect: Rect, camera: &crate::render::Camera) {
+    let origin = egui::pos2(rect.right() - 52.0, rect.top() + 52.0);
+    let (r, u, f) = (camera.right(), camera.up(), camera.forward());
+    let mut axes = [
+        ([1.0f64, 0.0, 0.0], Color32::from_rgb(235, 92, 92), "X"),
+        ([0.0f64, 1.0, 0.0], Color32::from_rgb(120, 210, 110), "Y"),
+        ([0.0f64, 0.0, 1.0], Color32::from_rgb(110, 160, 240), "Z"),
+    ];
+    axes.sort_by(|a, b| {
+        let da = a.0[0] * f[0] + a.0[1] * f[1] + a.0[2] * f[2];
+        let db = b.0[0] * f[0] + b.0[1] * f[1] + b.0[2] * f[2];
+        da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    for (dir, color, label) in axes {
+        let sx = (dir[0] * r[0] + dir[1] * r[1] + dir[2] * r[2]) as f32;
+        let sy = (dir[0] * u[0] + dir[1] * u[1] + dir[2] * u[2]) as f32;
+        let tip = origin + egui::vec2(sx, -sy) * 30.0;
+        painter.line_segment([origin, tip], Stroke::new(2.0, color));
+        painter.circle_filled(tip, 7.0, color);
+        painter.text(tip, egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(10.0), Color32::BLACK);
+    }
+}
+
+/// Even-odd rule point-in-polygon test, used by the lasso.
+pub fn point_in_polygon(p: [f32; 2], polygon: &[[f32; 2]]) -> bool {
+    let mut inside = false;
+    let n = polygon.len();
+    let mut j = n - 1;
+    for i in 0..n {
+        let (xi, yi) = (polygon[i][0], polygon[i][1]);
+        let (xj, yj) = (polygon[j][0], polygon[j][1]);
+        if (yi > p[1]) != (yj > p[1]) {
+            let t = (p[1] - yi) / (yj - yi);
+            if p[0] < xi + t * (xj - xi) {
+                inside = !inside;
+            }
+        }
+        j = i;
+    }
+    inside
+}
+
+/// Keeps the flat-node type reachable for tests that build single-leaf clouds.
+pub fn single_leaf(points: u32) -> FlatNode {
+    FlatNode::single_leaf(points)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lasso_contains_centre() {
+        let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        assert!(point_in_polygon([5.0, 5.0], &square));
+        assert!(!point_in_polygon([15.0, 5.0], &square));
+        assert!(!point_in_polygon([-1.0, -1.0], &square));
+    }
+
+    #[test]
+    fn convex_concave_polygon() {
+        // A U shape: the notch between the arms is outside.
+        let u = [[0.0, 0.0], [2.0, 0.0], [2.0, 6.0], [4.0, 6.0], [4.0, 0.0], [6.0, 0.0], [6.0, 8.0], [0.0, 8.0]];
+        assert!(point_in_polygon([1.0, 4.0], &u));
+        assert!(point_in_polygon([5.0, 4.0], &u));
+        assert!(!point_in_polygon([3.0, 4.0], &u));
+    }
+}

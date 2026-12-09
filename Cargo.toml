@@ -1,0 +1,77 @@
+[package]
+name = "pointforge"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+authors = ["PointForge contributors"]
+description = "GPU-accelerated 3D point-cloud viewer, inspector and processing workstation"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/pointforge/pointforge"
+readme = "README.md"
+documentation = "https://docs.rs/pointforge"
+keywords = ["point-cloud", "lidar", "las", "wgpu", "viewer"]
+categories = ["graphics", "science"]
+
+[dependencies]
+ahash = "0.8.16"
+anyhow = "1.0.105"
+bytemuck = { version = "1.25.2", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive"] }
+epaint = "0.38.0"
+glam = { version = "0.34.3", features = ["bytemuck"] }
+las = { version = "0.11.2", features = ["laz"] }
+nalgebra = "0.35.0"
+ply-rs = "0.1.3"
+rayon = "1.12.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+
+[dependencies.eframe]
+version = "0.38.0"
+default-features = false
+features = ["wgpu", "default_fonts", "persistence", "accesskit"]
+
+[dependencies.egui]
+version = "0.38.0"
+
+[dependencies.egui_dock]
+version = "0.23.0"
+
+[dependencies.egui-wgpu]
+version = "0.38.0"
+
+[dependencies.wgpu]
+version = "30.0.2"
+
+[dependencies.rfd]
+version = "0.18.0"
+
+[dependencies.e57]
+version = "0.11.15"
+
+[dependencies.copc-reader]
+version = "0.10.0"
+optional = true
+
+[dependencies.copc-writer]
+version = "0.10.0"
+optional = true
+
+[dependencies.copc-core]
+version = "0.10.0"
+optional = true
+
+[features]
+default = ["copc"]
+copc = ["dep:copc-reader", "dep:copc-writer", "dep:copc-core"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2
