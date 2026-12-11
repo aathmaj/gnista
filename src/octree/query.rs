@@ -96,7 +96,7 @@ pub fn traverse(
             }
             continue;
         }
-        if err <= max_angle && node.lod == 0 {
+        if node.lod != 0 && err <= max_angle {
             // Coarse enough: stop here (non-leaf nodes without a chunk mean we
             // always descend, so this branch only triggers for LOD nodes).
             continue;

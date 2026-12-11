@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 
 use egui::epaint::Shape;
 use egui::{Color32, Pos2, Rect, Response, Sense, Stroke, Ui};
+use egui_dock::{DockArea, DockState, NodeIndex, Style as DockStyle, TabViewer};
 use egui_wgpu::{CallbackResources, CallbackTrait, RenderState, ScreenDescriptor};
 use epaint::PaintCallbackInfo;
 
@@ -173,8 +174,22 @@ impl Default for PlanSlot {
     }
 }
 
+/// Builds the colourised, RTE-relative vertex buffer a cloud renders from.
+pub fn uploaded_cloud(cloud: &Cloud, spec: &RenderColorSpec) -> UploadedCloud {
+    let packed = pack_cloud(cloud.id, cloud, spec);
+    let n = packed.positions.len().min(packed.colors.len());
+    let mut data = Vec::with_capacity(n);
+    for i in 0..n {
+        data.push(GpuPoint {
+            pos: packed.positions[i],
+            color: packed.colors[i],
+        });
+    }
+    UploadedCloud::from_parts(cloud.id, packed.origin, data, Vec::new())
+}
+
 /// Wraps a snapshot in the concrete upload type the renderer works with.
-fn uploaded_cloud(cloud: &CloudSnapshot) -> UploadedCloud {
+fn uploaded_snapshot(cloud: &CloudSnapshot) -> UploadedCloud {
     let n = cloud.positions.len().min(cloud.colors.len());
     let mut data = Vec::with_capacity(n);
     for i in 0..n {
@@ -206,7 +221,7 @@ impl CallbackTrait for ViewportCallback {
             return Vec::new();
         };
         let snapshot = Arc::clone(&self.snapshot);
-        let uploaded: Vec<UploadedCloud> = snapshot.clouds.iter().map(uploaded_cloud).collect();
+        let uploaded: Vec<UploadedCloud> = snapshot.clouds.iter().map(uploaded_snapshot).collect();
         let refs: Vec<&UploadedCloud> = uploaded.iter().collect();
         let budget = snapshot.view.point_budget.max(1_000) * VERTEX_BYTES as u64;
         // A fresh point budget may require a new renderer (the cache cannot grow
@@ -447,12 +462,234 @@ pub fn snapshot(
     }
 }
 
+/// Renders `clouds` offscreen and returns tightly packed RGBA8 rows.
+///
+/// This is the screenshot path: it builds a throwaway [`PointRenderer`] (so the
+/// cache, budget and pipelines of the on-screen renderer are untouched), runs
+/// the exact same plan/prepare/render sequence as the viewport and reads the
+/// texture back.
+pub fn capture_snapshot(
+    clouds: &[UploadedCloud],
+    width: u32,
+    height: u32,
+    camera: &crate::render::Camera,
+    view: &ViewSettings,
+    vram_budget: u64,
+) -> Result<Vec<u8>, crate::error::Error> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::HighPerformance,
+        force_fallback_adapter: false,
+        compatible_surface: None,
+        apply_limit_buckets: false,
+    }))
+    .map_err(|e| crate::error::Error::invalid(format!("no GPU adapter for the capture: {e}")))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("pointforge-capture"),
+        required_features: wgpu::Features::empty(),
+        required_limits: adapter.limits(),
+        ..Default::default()
+    }))
+    .map_err(|e| crate::error::Error::invalid(format!("cannot open a GPU device: {e}")))?;
+    let (width, height) = (width.max(1), height.max(1));
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("pointforge-capture-target"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view_tex = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut renderer = PointRenderer::build(&device, queue.clone(), format, vram_budget);
+    let refs: Vec<&UploadedCloud> = clouds.iter().collect();
+    let budget = view.point_budget.max(1_000) * VERTEX_BYTES as u64;
+    renderer.set_budget(budget);
+    let mut probe = renderer.cache_mut().clone();
+    let mut plan = plan_frame(
+        &refs,
+        &|_| true,
+        camera,
+        [width as f32, height as f32],
+        view,
+        &mut probe,
+    );
+    for cloud in refs.iter().copied() {
+        renderer.ensure_resident(cloud, &plan);
+    }
+    plan = plan_frame(
+        &refs,
+        &|_| true,
+        camera,
+        [width as f32, height as f32],
+        view,
+        renderer.cache_mut(),
+    );
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("pointforge-capture"),
+    });
+    renderer.prepare_frame(&mut encoder, [width, height], &plan, camera, view, &refs);
+    {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("pointforge-capture-colour"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view_tex,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: 0.07,
+                        g: 0.075,
+                        b: 0.086,
+                        a: 1.0,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        renderer.render_into_with_depth(&mut pass, [width, height], &plan, camera, view, &refs);
+    }
+    let bytes_per_row = width * 4;
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("pointforge-capture-readback"),
+        size: (bytes_per_row * height) as u64,
+        usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: &texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bytes_per_row),
+                rows_per_image: Some(height),
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+    let (tx, rx) = std::sync::mpsc::channel();
+    readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+        let _ = tx.send(r);
+    });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|e| crate::error::Error::invalid(format!("waiting for the GPU: {e}")))?;
+    rx.recv()
+        .map_err(|_| crate::error::Error::invalid("the read-back was dropped"))?
+        .map_err(|e| crate::error::Error::invalid(format!("cannot map the read-back: {e}")))?;
+    let mut rgba = Vec::with_capacity((bytes_per_row * height) as usize);
+    {
+        let mapped = readback
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|e| crate::error::Error::invalid(format!("read-back view: {e}")))?;
+        rgba.extend_from_slice(&mapped);
+    }
+    readback.unmap();
+    Ok(rgba)
+}
+
 /// How the drag gesture in the viewport selects points.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum SelectMode {
     #[default]
     Lasso,
     Box,
+}
+
+/// Every dockable pane of the workstation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tab {
+    /// The 3D view with the scene hierarchy.
+    SceneTree,
+    /// Camera & point budget, rarer settings.
+    Properties,
+    /// Operation log.
+    Console,
+    /// Measurements and volumes.
+    Measurements,
+    /// Cross-section profile of the clipped slab.
+    Profile,
+    /// Histogram of the colourised scalar field.
+    Histogram,
+}
+
+impl Tab {
+    pub fn title(&self) -> &'static str {
+        match self {
+            Tab::SceneTree => "Scene",
+            Tab::Properties => "Properties",
+            Tab::Console => "Console",
+            Tab::Measurements => "Measurements",
+            Tab::Profile => "Profile",
+            Tab::Histogram => "Histogram",
+        }
+    }
+}
+
+/// The docked layout of the workstation.
+///
+/// The 3D view lives *inside* this dock area: [`Viewport::ui`] reserves its
+/// rectangle, opens the dock around it with
+/// `DockArea::show_inside_with_custom_view` and then paints the clouds into
+/// it. Panes stay draggable and resizable while the view keeps the whole
+/// remaining area, so the viewport never has to be moved next to the tabs.
+pub struct DockHost {
+    pub dock: DockState<Tab>,
+    /// Area the dock occupies this frame (leaves and separators).
+    pub frame_rect: Rect,
+    /// Largest rectangle no leaf overlaps: where the 3D view is drawn.
+    pub view_rect: Rect,
+}
+
+impl Default for DockHost {
+    fn default() -> Self {
+        let mut dock = DockState::new(vec![Tab::SceneTree]);
+        let surface = dock.main_surface_mut();
+        let [left, right] = surface.split_left(NodeIndex::root(), 0.24, vec![Tab::SceneTree]);
+        let [left_top, left_bottom] = surface.split_below(left, 0.65, vec![Tab::Console]);
+        let _ = surface.split_below(right, 0.45, vec![Tab::Properties, Tab::Measurements]);
+        let _ = (left_top, left_bottom);
+        Self {
+            dock,
+            frame_rect: Rect::ZERO,
+            view_rect: Rect::ZERO,
+        }
+    }
+}
+
+impl DockHost {
+    /// Wraps a layout, used by tests and the preset menu.
+    pub fn new(dock: DockState<Tab>) -> Self {
+        Self {
+            dock,
+            frame_rect: Rect::ZERO,
+            view_rect: Rect::ZERO,
+        }
+    }
+
 }
 
 /// Persistent viewport interaction state.
@@ -469,6 +706,8 @@ pub struct Viewport {
     pub cache: Vec<(u64, PackedCloud)>,
     /// Shared with the paint callback so `paint` reuses `prepare`'s plan.
     pub plan_slot: Arc<PlanSlot>,
+    /// Docked layout of every pane.
+    pub dock: DockHost,
 }
 
 impl Viewport {
@@ -476,28 +715,90 @@ impl Viewport {
         self.stats.lock().map(|s| *s).unwrap_or_default()
     }
 
-    /// Draws the viewport and handles navigation, picking and selection.
+    /// Draws the docked workbench and the 3D view inside it, and handles
+    /// navigation, picking and selection.
+    ///
+    /// `panes` renders the content of every dock tab; it receives this
+    /// viewport so a tab can read or change the camera and selection.
     pub fn ui(
         &mut self,
         ui: &mut Ui,
         project: &mut Project,
         render_state: Option<&RenderState>,
+        panes: &mut (dyn FnMut(&mut Ui, Tab, &mut Project) + Sync),
     ) -> Response {
-        let size = ui.available_size_before_wrap();
-        let (rect, response) =
-            ui.allocate_exact_size(size.max(egui::vec2(1.0, 1.0)), Sense::click_and_drag());
+        // The dock fills the remaining space; its view rectangle is known
+        // only after the leaves of this frame are laid out, so the 3D view
+        // draws itself from the tab bodies through `reentry`.
+        self.dock.frame_rect = ui.available_rect_before_wrap();
+        let frame_rect = self.dock.frame_rect;
+        let mut view_rect = self.dock.view_rect;
+        {
+            let viewport_ptr: *mut Viewport = self;
+            let dock_host: &mut DockHost = &mut self.dock;
+            let mut reentry = |ui: &mut Ui, tab: Tab, rect: Rect, project: &mut Project| {
+                // SAFETY: the closure is only called from the tab bodies
+                // inside `DockArea::show_inside` below, while this frame
+                // still owns the viewport exclusively.
+                let viewport: &mut Viewport = unsafe { &mut *viewport_ptr };
+                match tab {
+                    Tab::SceneTree => viewport.view_inside(ui, rect, project, render_state),
+                    Tab::Profile => crate::ui::data_views::profile(ui, project, rect),
+                    Tab::Histogram => crate::ui::data_views::histogram(ui, project, rect),
+                    _ => {}
+                }
+            };
+            let mut pane = Pane {
+                project,
+                panes,
+                frame_rect,
+                view_rect,
+                reentry: &mut reentry,
+            };
+            let style = DockStyle::from_egui(ui.style().as_ref());
+            DockArea::new(&mut dock_host.dock)
+                .style(style)
+                .show_leaf_close_all_buttons(false)
+                .show_leaf_collapse_buttons(false)
+                .show_add_buttons(false)
+                .show_inside(ui, &mut pane);
+            view_rect = pane.view_rect;
+            let _ = dock_host;
+        }
+        self.dock.view_rect = view_rect;
+        ui.response()
+    }
+
+    /// Draws the clouds into `rect` (the view area of the dock) and runs the
+    /// navigation, picking and overlay passes for it.
+    pub fn view_inside(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        project: &mut Project,
+        render_state: Option<&RenderState>,
+    ) {
+        if rect.width() < 2.0 || rect.height() < 2.0 {
+            return;
+        }
+        let response = ui.interact(
+            rect,
+            egui::Id::unique("pointforge-view"),
+            Sense::click_and_drag(),
+        );
         ui.painter()
             .rect_filled(rect, 0.0, crate::ui::theme::VIEWPORT_BG);
-
-        self.navigate(ui, &response, project);
+        // A gradient is painted *behind* the paint callback, so the GPU pass
+        // still clears to the viewport colour and blends the splats over it.
+        crate::ui::sky::show(ui, rect, &project.view);
+        self.navigate(ui, &response, rect, project);
         self.pick_and_select(ui, &response, rect, project);
         self.draw_overlays(ui, rect, project);
         self.push_callback(ui, rect, project, render_state);
-        response
     }
 
-    fn navigate(&mut self, ui: &mut Ui, response: &Response, project: &mut Project) {
-        if !response.hovered() && !response.dragged() {
+    fn navigate(&mut self, ui: &mut Ui, response: &Response, rect: Rect, project: &mut Project) {
+        if !ui.rect_contains_pointer(rect) && !response.dragged() {
             project.cursor = None;
             return;
         }
@@ -521,7 +822,9 @@ impl Viewport {
                 .camera
                 .orbit(-drag.x as f64 * 0.008, -drag.y as f64 * 0.008);
         }
-        if response.hovered() {
+        // The interaction rect is the view area, so hover covers only it.
+        let hovering = ui.rect_contains_pointer(rect);
+        if hovering {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll.abs() > 0.0 {
                 project.camera.zoom((-scroll as f64 * 0.002).exp());
@@ -892,5 +1195,115 @@ mod tests {
         assert!(point_in_polygon([1.0, 4.0], &u));
         assert!(point_in_polygon([5.0, 4.0], &u));
         assert!(!point_in_polygon([3.0, 4.0], &u));
+    }
+}
+
+/// Tab content hook for applications that add widgets below the built-in
+/// panels (the CLI and tests pass this).
+pub fn no_extra_panes(_: &mut Ui, _: Tab, _: &mut Project) {}
+
+/// Content of the dock tabs.
+///
+/// The tab viewer only borrows the *dock*, never the viewport: the view draws
+/// itself from the tab body of [`Tab::View`] through the `reentry` closure,
+/// which can hand out the whole `Viewport` again.
+struct Pane<'a> {
+    project: &'a mut Project,
+    panes: &'a mut (dyn FnMut(&mut Ui, Tab, &mut Project) + Sync),
+    /// Dock area of this frame, published by [`Viewport::ui`].
+    frame_rect: Rect,
+    /// Solved view rectangle of this frame.
+    view_rect: Rect,
+    /// Draws one view into `rect` (the 3D clouds or a 2D data view).
+    reentry: &'a mut dyn FnMut(&mut Ui, Tab, Rect, &mut Project),
+}
+
+/// Largest rectangle of `area` that no dock leaf overlaps.
+///
+/// Called from the tab bodies, which run after the dock laid its leaves out,
+/// so the rects are those of the frame being drawn.
+pub fn solve_view_rect(area: Rect, dock: &DockState<Tab>) -> Rect {
+    let mut leaves: Vec<Rect> = Vec::new();
+    for node in dock.main_surface().iter() {
+        if node.is_leaf()
+            && node.tabs_count() > 0
+            && let Some(rect) = node.rect()
+        {
+            leaves.push(rect);
+        }
+    }
+    if area.width() <= 1.0 || area.height() <= 1.0 {
+        return Rect::ZERO;
+    }
+    // Candidate cuts along every leaf edge plus the area border.
+    let mut xs = vec![area.left(), area.right()];
+    let mut ys = vec![area.top(), area.bottom()];
+    for leaf in &leaves {
+        xs.push(leaf.left());
+        xs.push(leaf.right());
+        ys.push(leaf.top());
+        ys.push(leaf.bottom());
+    }
+    xs.sort_unstable_by(f32::total_cmp);
+    ys.sort_unstable_by(f32::total_cmp);
+    let mut best = Rect::ZERO;
+    let mut best_area = 0.0f32;
+    for (i, x0) in xs.iter().enumerate() {
+        for x1 in &xs[i + 1..] {
+            if x1 - x0 <= 1.0 {
+                continue;
+            }
+            for (j, y0) in ys.iter().enumerate() {
+                for y1 in &ys[j + 1..] {
+                    let (w, h) = (x1 - x0, y1 - y0);
+                    if w * h <= best_area {
+                        continue;
+                    }
+                    let candidate = Rect::from_min_max(Pos2::new(*x0, *y0), Pos2::new(*x1, *y1));
+                    if leaves.iter().any(|leaf| leaf.intersects(candidate)) {
+                        continue;
+                    }
+                    best = candidate;
+                    best_area = w * h;
+                }
+            }
+        }
+    }
+    best
+}
+
+impl TabViewer for Pane<'_> {
+    type Tab = Tab;
+
+    fn title(&mut self, tab: &mut Tab) -> egui::WidgetText {
+        tab.title().into()
+    }
+
+    fn id(&mut self, tab: &mut Tab) -> egui::Id {
+        egui::Id::unique(("pointforge-tab", *tab))
+    }
+
+    fn ui(&mut self, ui: &mut Ui, tab: &mut Tab) {
+        let rect = ui.available_rect_before_wrap();
+        // Tab bodies run after the dock laid its leaves out, so the view
+        // rectangle is solved here from this frame's leaf rects.
+        self.view_rect = solve_view_rect(self.frame_rect, &DockState::new(vec![Tab::SceneTree]));
+        match tab {
+            Tab::SceneTree => {
+                if crate::ui::db_tree::show(ui, self.project).is_some() {
+                    self.project.last_status = "Cloud selected".to_string();
+                }
+            }
+            Tab::Properties => crate::ui::properties::show(ui, self.project),
+            Tab::Console => crate::ui::console::console(ui, self.project),
+            Tab::Measurements => crate::ui::console::measurements(ui, self.project),
+            Tab::Profile | Tab::Histogram => {}
+        }
+        (self.panes)(ui, *tab, self.project);
+        // The scene tab shows the 3D view behind its content; every other
+        // data view draws itself here.
+        if *tab != Tab::SceneTree {
+            (self.reentry)(ui, *tab, rect, self.project);
+        }
     }
 }

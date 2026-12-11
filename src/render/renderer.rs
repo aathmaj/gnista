@@ -97,7 +97,33 @@ impl UploadedCloud {
     pub fn is_empty(&self) -> bool {
         self.data.is_empty()
     }
+
+    /// Points of the chunk a leaf node owns.
+    ///
+    /// Leaf nodes of an imported octree carry their own local chunk ids, while
+    /// a freshly built index numbers its leaves in the order the builder
+    /// flushed them. Both layouts hold exactly one chunk per leaf and the
+    /// leaves are numbered in the same order they were flushed, so a leaf's
+    /// chunk is its position among the leaves — not its node index.
+    pub fn chunk_points(&self, chunk: u32) -> Option<&[GpuPoint]> {
+        let mut offset = 0usize;
+        let mut seen = 0u32;
+        for node in &self.nodes {
+            if node.is_leaf != 1 {
+                continue;
+            }
+            let count = node.point_count as usize;
+            if seen == chunk {
+                let end = (offset + count).min(self.data.len());
+                return Some(&self.data[offset.min(end)..end]);
+            }
+            seen += 1;
+            offset += count;
+        }
+        None
+    }
 }
+
 /// GPU buffers for one chunk of points.
 #[derive(Clone)]
 struct CachedChunk {
@@ -269,8 +295,8 @@ pub fn plan_frame(
     // A cloud cannot draw more points than the VRAM budget can hold, so the
     // per-frame point budget is clamped to the cache capacity. Without this a
     // 100M point scan would thrash the LRU cache every frame.
-    let vram_points = cache.budget() / VERTEX_BYTES as u64;
-    let mut budget = view.point_budget.min(vram_points).max(1_000);
+    let cached = cache.budget() / VERTEX_BYTES as u64;
+    let mut budget = view.point_budget.min(cached).max(1_000);
     for cloud in clouds {
         if !visible(cloud.id) || cloud.nodes.is_empty() || budget == 0 {
             continue;
@@ -313,6 +339,7 @@ pub fn plan_frame(
             }),
         };
         let mut visible_chunks = VisibleChunks::default();
+
         query::traverse(
             &cloud.nodes,
             &local_camera,
@@ -356,14 +383,23 @@ struct CloudBinding {
 pub struct PointRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
+    /// Splat pipeline for the surface pass (one colour target, no depth).
     pipeline: wgpu::RenderPipeline,
+    /// Splat pipeline for the depth-only EDL pre-pass: no colour target and a
+    /// depth attachment, which wgpu treats as a *different* pass shape.
+    depth_pipeline: wgpu::RenderPipeline,
     frame_uniforms: wgpu::Buffer,
     frame_bind_group: wgpu::BindGroup,
     cloud_uniforms: wgpu::Buffer,
     cloud_bind_group: wgpu::BindGroup,
     depth_layout: wgpu::BindGroupLayout,
     depth_bind_group: wgpu::BindGroup,
+    /// EDL depth target, sampled by the shaded pass.
     depth_view: wgpu::TextureView,
+    /// Depth-only target of the pre-pass. It has to be a *separate* texture:
+    /// wgpu forbids using one texture as a sampled resource and as a depth
+    /// write target inside the same submission.
+    depth_write_view: wgpu::TextureView,
     depth_size: [u32; 2],
     bindings: HashMap<u64, CloudBinding>,
     indirect: wgpu::Buffer,
@@ -461,6 +497,7 @@ impl PointRenderer {
             }],
         });
         let (depth_view, depth_bind_group) = create_depth_target(device, &depth_layout, [1, 1]);
+        let (depth_write_view, _) = create_depth_target(device, &depth_layout, [1, 1]);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("pointforge-points-layout"),
             bind_group_layouts: &[
@@ -470,50 +507,74 @@ impl PointRenderer {
             ],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("pointforge-points"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: VERTEX_BYTES as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &[
-                        wgpu::VertexAttribute {
-                            format: wgpu::VertexFormat::Float32x3,
-                            offset: 0,
-                            shader_location: 0,
-                        },
-                        wgpu::VertexAttribute {
-                            format: wgpu::VertexFormat::Unorm8x4,
-                            offset: 12,
-                            shader_location: 1,
-                        },
-                    ],
-                })],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
+        let describe = |label: &str,
+            targets: &[Option<wgpu::ColorTargetState>],
+            depth_stencil: Option<wgpu::DepthStencilState>,
+        | {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[Some(wgpu::VertexBufferLayout {
+                        array_stride: VERTEX_BYTES as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &[
+                            wgpu::VertexAttribute {
+                                format: wgpu::VertexFormat::Float32x3,
+                                offset: 0,
+                                shader_location: 0,
+                            },
+                            wgpu::VertexAttribute {
+                                format: wgpu::VertexFormat::Unorm8x4,
+                                offset: 12,
+                                shader_location: 1,
+                            },
+                        ],
+                    })],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    targets,
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline = describe(
+            "pointforge-points",
+            &[Some(wgpu::ColorTargetState {
+                format: target_format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            None,
+        );
+        // The EDL pre-pass writes depth only. It has to be a separate pipeline
+        // object: wgpu compares a pass' attachment formats with the pipeline,
+        // and `prepare_frame` opens a pass without any attachment at all.
+        let depth_pipeline = describe(
+            "pointforge-points-depth",
+            &[],
+            Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
             }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        Self {
+        );        Self {
             device: device.clone(),
             queue,
             pipeline,
+            depth_pipeline,
             frame_uniforms,
             frame_bind_group,
             cloud_uniforms,
@@ -521,13 +582,14 @@ impl PointRenderer {
             depth_layout,
             depth_bind_group,
             depth_view,
+            depth_write_view,
             depth_size: [1, 1],
             plan_cache: 0,
             bindings: HashMap::new(),
             indirect: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("pointforge-indirect"),
                 size: INDIRECT_BYTES as u64,
-                usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             }),
             indirect_slots: 0,
@@ -606,7 +668,9 @@ impl PointRenderer {
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("pointforge-chunk"),
                     contents: bytemuck::cast_slice(slice),
-                    usage: wgpu::BufferUsages::VERTEX,
+                    // `COPY_SRC` lets `bind_cloud` aggregate chunks on the GPU;
+                    // without it every multi-chunk cloud trips a validation error.
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC,
                 });
             let bytes = slice.len() as u64 * VERTEX_BYTES as u64;
             self.cache.insert(
@@ -656,16 +720,32 @@ impl PointRenderer {
             _ => self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("pointforge-cloud-vertices"),
                 size: needed,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             }),
         };
         let mut cursor = 0u64;
         for cmd in plan.commands.iter().filter(|c| c.cloud == cloud.id) {
+            let len = cmd.count as u64 * VERTEX_BYTES as u64;
             let Some(src) = self.cache.chunk(cloud.id, cmd.chunk) else {
+                // The chunk was not resident when the plan was built (the first
+                // frame over a cloud, or an eviction), so the aggregate buffer
+                // is filled from the CPU copy the used index already holds.
+                if let Some(points) = cloud.chunk_points(cmd.chunk) {
+                    let take = (len as usize / VERTEX_BYTES).min(points.len());
+                    if take > 0 && cursor + (take as u64) * VERTEX_BYTES as u64 <= buffer.size() {
+                        self.queue.write_buffer(
+                            &buffer,
+                            cursor,
+                            bytemuck::cast_slice(&points[..take]),
+                        );
+                        cursor += (take as u64) * VERTEX_BYTES as u64;
+                    }
+                }
                 continue;
             };
-            let len = cmd.count as u64 * VERTEX_BYTES as u64;
             if cursor + len <= buffer.size() {
                 encoder.copy_buffer_to_buffer(src, 0, &buffer, cursor, len);
             }
@@ -686,7 +766,9 @@ impl PointRenderer {
             return;
         }
         let (view, bind_group) = create_depth_target(&self.device, &self.depth_layout, want);
+        let (write_view, _) = create_depth_target(&self.device, &self.depth_layout, want);
         self.depth_view = view;
+        self.depth_write_view = write_view;
         self.depth_bind_group = bind_group;
         self.depth_size = want;
     }
@@ -781,7 +863,7 @@ impl PointRenderer {
             label: Some("pointforge-edl-depth"),
             color_attachments: &[],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &renderer.depth_view,
+                view: &renderer.depth_write_view,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
                     store: wgpu::StoreOp::Store,
@@ -800,16 +882,18 @@ impl PointRenderer {
             0.0,
             1.0,
         );
-        renderer.record_draws(&mut pass, clouds);
+        renderer.record_draws(&mut pass, clouds, true);
     }
 
-    /// Records the EDL depth pass and the shaded point pass into a render pass
-    /// that egui opened (it already set the viewport for our rect).
+    /// Records the shaded point pass into a render pass the caller opened.
     ///
-    /// Returns an encoder for a second pass when the caller only has the
-    /// target view at hand, which is the `egui_wgpu` case: `paint` receives a
-    /// `RenderPass` for the egui surface, so the depth pre-pass is recorded
-    /// separately and the shaded pass is drawn into the given pass.
+    /// The depth pre-pass is expected to be recorded before by
+    /// [`PointRenderer::prepare_frame`]. Splats therefore need a `set_viewport`
+    /// of their own, which this call issues for the rect it is given.
+    ///
+    /// `egui_wgpu` hands `paint` a pass over the shared surface, so the depth
+    /// pre-pass lives in its own encoder while the splats are drawn into the
+    /// pass egui opened (default depth attachment, if any).
     pub fn render_into<'p>(
         &'p self,
         pass: &mut wgpu::RenderPass<'p>,
@@ -833,13 +917,52 @@ impl PointRenderer {
             return;
         }
         pass.set_viewport(0.0, 0.0, size[0] as f32, size[1] as f32, 0.0, 1.0);
-        self.record_draws(pass, clouds);
+        self.record_draws(pass, clouds, false);
     }
+
+    /// Like [`PointRenderer::render_into`], but into a pass the caller opened.
+    ///
+    /// `prepare_frame` already recorded the EDL depth pre-pass, so this only
+    /// draws the shaded splats. It exists for passes egui does not own:
+    /// screenshots and regression tests render the same plan into an offscreen
+    /// target the same way the viewport does.
+    pub fn render_into_with_depth<'p>(
+        &'p self,
+        pass: &mut wgpu::RenderPass<'p>,
+        size: [u32; 2],
+        plan: &FramePlan,
+        camera: &Camera,
+        view: &ViewSettings,
+        clouds: &[&'p UploadedCloud],
+    ) {
+        self.render_into(pass, size, plan, camera, view, clouds);
+    }
+
+    /// The EDL depth target, which also serves as the depth attachment of a
+    /// caller-owned pass (see [`PointRenderer::render_into_with_depth`]).
+    pub fn depth_view(&self) -> &wgpu::TextureView {
+        &self.depth_view
+    }
+
+    /// Resolution of the EDL depth target, which the pre-pass draws at.
+    pub fn depth_size(&self) -> [u32; 2] {
+        self.depth_size
+    }
+
 
     /// Records one indirect draw per cloud into any pass that owns references
     /// with a `'static` lifetime (both the offscreen passes and egui's pass).
-    fn record_draws<'p>(&'p self, pass: &mut wgpu::RenderPass<'p>, clouds: &[&'p UploadedCloud]) {
-        pass.set_pipeline(&self.pipeline);
+    fn record_draws<'p>(
+        &'p self,
+        pass: &mut wgpu::RenderPass<'p>,
+        clouds: &[&'p UploadedCloud],
+        depth_only: bool,
+    ) {
+        pass.set_pipeline(if depth_only {
+            &self.depth_pipeline
+        } else {
+            &self.pipeline
+        });
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
         pass.set_bind_group(2, &self.depth_bind_group, &[]);
         for cloud in clouds {
@@ -884,15 +1007,13 @@ impl PointRenderer {
         let mut slots: HashMap<u64, CloudSlots> = HashMap::new();
         let mut args: Vec<u32> = Vec::with_capacity(plan.commands.len() * 4);
         for cmd in &plan.commands {
-            let next = slots.len();
-            let entry = slots.entry(cmd.cloud).or_insert(CloudSlots {
-                start: next,
-                count: 0,
-            });
-            entry.count += 1;
+            let start = slots.len();
+            slots
+                .entry(cmd.cloud)
+                .or_insert_with(|| CloudSlots { start, count: 0 })
+                .count += 1;
             // vertex_count, instance_count, first_vertex, first_instance
             args.extend_from_slice(&[6, cmd.count, cmd.first, 0]);
-            let _ = next;
         }
         if args.is_empty() {
             self.slots.clear();
@@ -903,7 +1024,7 @@ impl PointRenderer {
             self.indirect = self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("pointforge-indirect"),
                 size: needed.next_power_of_two(),
-                usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             });
             self.indirect_slots = self.indirect.size() / INDIRECT_BYTES as u64;

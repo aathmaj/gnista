@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use egui::{RichText, Ui};
-use egui_dock::{DockArea, DockState, NodeIndex, Style as DockStyle, TabViewer};
 
 use crate::cloud::{Cloud, DbTree, RenderColorSpec};
 use crate::job::{JobOutcome, Progress};
@@ -13,30 +12,31 @@ use crate::project::{LogLevel, MeasureTool, Project};
 use crate::render::{Camera, NavigationMode, Projection};
 use crate::ui::viewport::{SelectMode, Viewport};
 
-/// Tabs of the docked workstation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Tab {
-    SceneTree,
-    Viewport,
-    Properties,
-    Console,
-    Measurements,
-}
-
-impl Tab {
-    fn title(&self) -> &'static str {
-        match self {
-            Tab::SceneTree => "Scene",
-            Tab::Viewport => "3D View",
-            Tab::Properties => "Properties",
-            Tab::Console => "Console",
-            Tab::Measurements => "Measurements",
+/// Title-cases a sample name for the menus (`two-scans` -> `Two scans`).
+fn pretty(name: &str) -> String {
+    let spaced = name.replace('-', " ");
+    let mut out = String::with_capacity(spaced.len());
+    let mut first = true;
+    for word in spaced.split(' ') {
+        if !first {
+            out.push(' ');
+        }
+        first = false;
+        let mut chars = word.chars();
+        if let Some(c) = chars.next() {
+            out.extend(c.to_uppercase());
+            out.push_str(chars.as_str());
         }
     }
+    out
+}
 
-    /// Tabs that may not be undocked into their own window.
-    fn pinned(&self) -> bool {
-        matches!(self, Tab::Viewport)
+/// Simple singular / plural helper for log lines.
+fn plural(count: u64, one: &str, many: &str) -> String {
+    if count == 1 {
+        format!("{count} {one}")
+    } else {
+        format!("{count} {many}")
     }
 }
 
@@ -51,7 +51,6 @@ enum Pending {
 /// The eframe application.
 pub struct PointForgeApp {
     pub project: Project,
-    dock: DockState<Tab>,
     viewport: Viewport,
     pending: Pending,
     export_name: String,
@@ -69,16 +68,8 @@ impl Default for PointForgeApp {
 
 impl PointForgeApp {
     pub fn new() -> Self {
-        let mut dock = DockState::new(vec![Tab::Viewport]);
-        let surface = dock.main_surface_mut();
-        let [left, _] = surface.split_left(NodeIndex::root(), 0.22, vec![Tab::SceneTree]);
-        let [_, bottom] = surface.split_below(left, 0.65, vec![Tab::Console]);
-        let [_, right] = surface.split_right(NodeIndex::root(), 0.78, vec![Tab::Properties]);
-        surface.split_below(right, 0.6, vec![Tab::Measurements]);
-        let _ = bottom;
         Self {
             project: Project::new(),
-            dock,
             viewport: Viewport::default(),
             pending: Pending::None,
             export_name: "cloud.laz".to_string(),
@@ -97,7 +88,13 @@ impl PointForgeApp {
 
     /// Opens a file (called by `main` for files passed on the command line).
     pub fn open_path(&mut self, path: std::path::PathBuf) {
+        self.last_dir = path.parent().map(|p| p.to_path_buf());
         self.project.import(path);
+    }
+
+    /// Loads a synthetic demo scene (`--demo` on the command line).
+    pub fn load_demo(&mut self, kind: crate::examples::SampleKind) {
+        crate::ui::samples::load(&mut self.project, kind);
     }
 
     // -----------------------------------------------------------------
@@ -142,17 +139,12 @@ impl PointForgeApp {
             }
         });
 
-        let mut pane = Pane {
-            project: &mut self.project,
-            viewport: &mut self.viewport,
+        self.viewport.ui(
+            ui,
+            &mut self.project,
             render_state,
-        };
-        let style = DockStyle::from_egui(&ctx.style_of(egui::Theme::Dark));
-        DockArea::new(&mut self.dock)
-            .style(style)
-            .show_leaf_close_all_buttons(false)
-            .show_add_buttons(false)
-            .show_inside(ui, &mut pane);
+            &mut crate::ui::viewport::no_extra_panes,
+        );
 
         self.notices(ctx);
         self.file_dialogs(ctx);
@@ -160,6 +152,29 @@ impl PointForgeApp {
 
         if self.project.tasks.is_busy() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+
+    /// Renders the current view to a PNG next to the last used directory.
+    ///
+    /// The capture re-renders the scene offscreen instead of copying the
+    /// swap-chain, so it works at any window state and never disturbs the
+    /// on-screen renderer's cache.
+    fn capture_viewport(&mut self) {
+        let rect = self.viewport.dock.view_rect;
+        let size = crate::ui::capture::clamp_size(rect.width(), rect.height());
+        let dir = self.last_dir.clone();
+        let path = crate::ui::capture::default_path(dir.as_deref());
+        match crate::ui::capture::save_viewport_png(&self.project, size, &path) {
+            Ok(count) => {
+                self.project.log_success(format!(
+                    "Saved {} to {}",
+                    plural(count, "cloud", "clouds"),
+                    path.display()
+                ));
+                self.last_dir = path.parent().map(|p| p.to_path_buf());
+            }
+            Err(err) => self.project.report("Screenshot failed", &err),
         }
     }
 
@@ -187,6 +202,23 @@ impl PointForgeApp {
                         .clicked()
                     {
                         self.pending = Pending::Export;
+                        ui.close();
+                    }
+                    ui.separator();
+                    ui.menu_button("Load demo scene", |ui| {
+                        for kind in crate::examples::SampleKind::ALL {
+                            if ui.button(pretty(kind.name())).clicked() {
+                                crate::ui::samples::load(&mut self.project, kind);
+                                ui.close();
+                            }
+                        }
+                    });
+                    if ui
+                        .button("Screenshot…")
+                        .on_hover_text("Render the current view to a PNG")
+                        .clicked()
+                    {
+                        self.capture_viewport();
                         ui.close();
                     }
                     ui.separator();
@@ -238,8 +270,32 @@ impl PointForgeApp {
                     ui.checkbox(&mut view.edl.enabled, "Eye-Dome Lighting");
                     ui.add(egui::Slider::new(&mut view.point_size, 1.0..=10.0).text("Point size"));
                     ui.add(egui::Slider::new(&mut view.sse_bias, 0.1..=4.0).text("LOD bias"));
+                    ui.add(egui::Slider::new(&mut view.edl.strength, 0.0..=2.0).text("EDL strength"));
+                    ui.add(egui::Slider::new(&mut view.edl.radius, 0.5..=8.0).text("EDL radius"));
+                    ui.separator();
+                    ui.checkbox(&mut view.sky.enabled, "Gradient background");
+                    let mut preset = view.sky.preset;
+                    egui::ComboBox::from_id_salt("sky-preset")
+                        .selected_text(crate::ui::sky::name(preset))
+                        .show_ui(ui, |ui| {
+                            for (name, value) in crate::ui::sky::PRESETS {
+                                ui.selectable_value(&mut preset, value, name);
+                            }
+                        });
+                    view.sky.preset = preset;
+                    ui.separator();
+                    let mut budget = (self.project.vram_budget / (1_000_000 * 16)).clamp(5, 100) as u64;
+                    if ui
+                        .add(egui::Slider::new(&mut budget, 5..=100).text("VRAM budget (M pts)"))
+                        .changed()
+                    {
+                        // `set_vram_budget` also syncs the per-frame point
+                        // budget; re-read the settings afterwards.
+                        self.project.set_vram_budget(budget * 1_000_000 * 16);
+                    }
+                    ui.separator();
                     let mut ortho = self.project.camera.projection == Projection::Orthographic;
-                    if ui.checkbox(&mut ortho, "Orthographic").changed() {
+                    if ui.checkbox(&mut ortho, "Orthographic projection").changed() {
                         self.project.camera.projection = if ortho {
                             Projection::Orthographic
                         } else {
@@ -785,45 +841,6 @@ pub enum ScalarKind {
 fn diag_of(cloud: &Cloud) -> f64 {
     let s = cloud.bounds.size();
     (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt().max(1e-6)
-}
-
-struct Pane<'a> {
-    project: &'a mut Project,
-    viewport: &'a mut Viewport,
-    render_state: Option<&'a egui_wgpu::RenderState>,
-}
-
-impl TabViewer for Pane<'_> {
-    type Tab = Tab;
-
-    fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
-        tab.title().into()
-    }
-
-    fn id(&mut self, tab: &mut Self::Tab) -> egui::Id {
-        egui::Id::unique(("pf-tab", *tab))
-    }
-
-    fn ui(&mut self, ui: &mut Ui, tab: &mut Self::Tab) {
-        match tab {
-            Tab::SceneTree => {
-                let clicked = crate::ui::db_tree::show(ui, self.project);
-                if clicked.is_some() {
-                    self.project.last_status = "Cloud selected".to_string();
-                }
-            }
-            Tab::Viewport => {
-                self.viewport.ui(ui, self.project, self.render_state);
-            }
-            Tab::Properties => crate::ui::properties::show(ui, self.project),
-            Tab::Console => crate::ui::console::console(ui, self.project),
-            Tab::Measurements => crate::ui::console::measurements(ui, self.project),
-        }
-    }
-
-    fn allowed_in_windows(&self, tab: &mut Self::Tab) -> bool {
-        !tab.pinned()
-    }
 }
 
 impl eframe::App for PointForgeApp {

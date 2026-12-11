@@ -15,8 +15,13 @@ pub struct Frustum {
 impl Frustum {
     /// Extracts planes from a combined view-projection matrix.
     pub fn from_view_proj(m: Mat4) -> Self {
-        // `glam` rows are column vectors, so `row(3)` is the `w` row of the
-        // matrix that maps world space to clip space.
+        // `glam` stores columns, so the rows of the clip-space transform are
+        // built by picking one component out of each column vector. The
+        // classic Gribb-Hartmann extraction only holds when `w_clip == +z_view`
+        // (OpenGL); the wgpu depth range `[0, 1]` used by
+        // `projection::perspective` has `w_clip == -z_view`, so the near plane is
+        // the sum of the two rows, not the difference. Getting this backwards
+        // culls the whole scene away from the camera.
         let r0 = Vec4::new(m.x_axis.x, m.y_axis.x, m.z_axis.x, m.w_axis.x);
         let r1 = Vec4::new(m.x_axis.y, m.y_axis.y, m.z_axis.y, m.w_axis.y);
         let r2 = Vec4::new(m.x_axis.z, m.y_axis.z, m.z_axis.z, m.w_axis.z);
@@ -28,14 +33,12 @@ impl Frustum {
             r3 + r1,
             r3 - r1,
             r3 + r2,
-            // Reversed-Z would need `r3 + r2`; `projection::perspective` uses [0, 1].
             r3 - r2,
         ];
         Self {
             planes: p.map(normalize_plane),
         }
     }
-
     /// `true` when the box is entirely outside at least one plane.
     pub fn box_outside(&self, min: Vec3, max: Vec3) -> bool {
         for plane in &self.planes {

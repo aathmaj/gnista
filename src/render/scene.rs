@@ -97,6 +97,23 @@ impl Default for EdlSettings {
     }
 }
 
+/// Decorative gradient behind the clouds (see `ui::sky`).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct SkySettings {
+    pub enabled: bool,
+    /// Index into `ui::sky::PRESETS`.
+    pub preset: u8,
+}
+
+impl Default for SkySettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            preset: 0,
+        }
+    }
+}
+
 /// Everything the 3D viewport needs to draw one frame.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ViewSettings {
@@ -110,6 +127,7 @@ pub struct ViewSettings {
     pub show_gizmo: bool,
     pub clip: ClipBox,
     pub edl: EdlSettings,
+    pub sky: SkySettings,
 }
 
 impl Default for ViewSettings {
@@ -122,6 +140,7 @@ impl Default for ViewSettings {
             show_gizmo: true,
             clip: ClipBox::default(),
             edl: EdlSettings::default(),
+            sky: SkySettings::default(),
         }
     }
 }

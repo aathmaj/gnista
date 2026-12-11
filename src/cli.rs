@@ -59,6 +59,44 @@ pub struct Cli {
     /// Print information about a cloud instead of processing it.
     #[arg(long, value_name = "IN")]
     pub info: Option<PathBuf>,
+    /// Open the GUI on a synthetic demo scene (`terrain`, `building`,
+    /// `topography`, `vegetation`, `two-scans`).
+    #[arg(long, value_name = "NAME")]
+    pub demo: Option<String>,
+    /// Write a demo scene to a file and exit (`--demo terrain --write out.laz`).
+    #[arg(long, value_name = "OUT")]
+    pub write: Option<PathBuf>,
+    /// Render a demo scene (or `--render IN`) to a PNG without a window.
+    #[arg(long, value_name = "PNG")]
+    pub screenshot: Option<PathBuf>,
+    /// Cloud to render into `--screenshot` (defaults to the `--demo` sample).
+    #[arg(long, value_name = "IN")]
+    pub render: Option<PathBuf>,
+    /// Screenshot resolution, e.g. `1920x1080`.
+    #[arg(long, default_value = "1600x900", value_name = "WxH")]
+    pub size: String,
+    /// Rotation applied to the screenshot camera, in degrees.
+    #[arg(long, default_value_t = 40.0)]
+    pub yaw: f64,
+    /// Elevation of the screenshot camera, in degrees.
+    #[arg(long, default_value_t = 24.0)]
+    pub pitch: f64,
+    /// Seed of the demo generator.
+    #[arg(long, default_value_t = 1)]
+    pub seed: u64,
+    /// Point size of the screenshot viewport, in pixels.
+    #[arg(long, default_value_t = 2.5, value_name = "PX")]
+    pub point_size: f32,
+    /// Screenshot camera distance, as a multiple of the scene diagonal
+    /// (defaults to framing the scene tightly).
+    #[arg(long, value_name = "FACTOR")]
+    pub distance: Option<f64>,
+    /// Eye-dome lighting on the screenshot (`--no-edl` turns it off).
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+    pub edl: bool,
+    /// Strength of the eye-dome lighting shading.
+    #[arg(long, default_value_t = 1.0, value_name = "S")]
+    pub edl_strength: f32,
 }
 
 impl Cli {
@@ -70,12 +108,20 @@ impl Cli {
             && self.ror.is_none()
             && self.icp.is_none()
             && self.info.is_none()
+            && self.write.is_none()
+            && self.screenshot.is_none()
     }
 
     /// Runs the requested operation, returning the text to print on success.
     pub fn run(&self) -> anyhow::Result<String> {
         if let Some(path) = &self.info {
             return self.info_cloud(path);
+        }
+        if let Some(path) = &self.write {
+            return self.write_demo(path);
+        }
+        if let Some(path) = &self.screenshot {
+            return self.render_screenshot(path);
         }
         if let Some(args) = &self.convert {
             let (input, output) = pair(args, "--convert")?;
@@ -237,6 +283,95 @@ impl Cli {
         Ok(format!("{}\n{}", report.summary(), merged))
     }
 
+    /// The demo clouds requested on the command line.
+    fn demo_clouds(&self) -> anyhow::Result<Vec<Cloud>> {
+        let name = self.demo.as_deref().unwrap_or("terrain");
+        let kind = crate::examples::SampleKind::parse(name).ok_or_else(|| {
+            anyhow::anyhow!(
+                "unknown demo '{name}'; pick one of: {}",
+                crate::examples::SampleKind::ALL
+                    .iter()
+                    .map(|k| k.name())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })?;
+        Ok(kind.build(self.seed))
+    }
+
+    /// Writes the demo scene to `path` (one file per cloud for E57, a single
+    /// file otherwise; extra clouds get a numeric suffix).
+    fn write_demo(&self, path: &Path) -> anyhow::Result<String> {
+        let clouds = self.demo_clouds()?;
+        if self.demo.is_none() {
+            bail!("--write needs --demo <NAME>");
+        }
+        let progress = Progress::new(1);
+        let mut lines = Vec::new();
+        for (i, cloud) in clouds.iter().enumerate() {
+            let target = if clouds.len() == 1 {
+                path.to_path_buf()
+            } else {
+                numbered(path, i)
+            };
+            crate::io::export_clouds(&target, std::slice::from_ref(&cloud), &progress)
+                .with_context(|| format!("writing {}", target.display()))?;
+            lines.push(format!(
+                "wrote {} ({} points) to {}",
+                cloud.meta.name,
+                cloud.data.len(),
+                target.display()
+            ));
+        }
+        Ok(lines.join("\n"))
+    }
+
+    /// Renders a scene headlessly and saves it as a PNG.
+    fn render_screenshot(&self, path: &Path) -> anyhow::Result<String> {
+        let (width, height) = parse_size(&self.size)?;
+        let clouds = match &self.render {
+            Some(input) => vec![self.load(input)?],
+            None => self.demo_clouds()?,
+        };
+        if clouds.is_empty() {
+            bail!("nothing to render");
+        }
+        let spec = crate::cloud::RenderColorSpec::Rgb;
+        let specs = vec![spec; clouds.len()];
+        let distance = match self.distance {
+            Some(d) => {
+                if !(d.is_finite() && d > 0.0) {
+                    bail!("--distance must be a positive factor, got {d}");
+                }
+                Some(d)
+            }
+            None => None,
+        };
+        let mut options = crate::examples::RenderOptions {
+            width,
+            height,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            ..Default::default()
+        };
+        options.view.point_size = self.point_size.max(1.0);
+        options.view.edl.enabled = self.edl;
+        options.view.edl.strength = self.edl_strength;
+        if let Some(distance) = distance {
+            options.distance = distance;
+        }
+        let snapshot = crate::examples::gpu::render(&clouds, &specs, &options)
+            .map_err(|e| anyhow::anyhow!("rendering: {e}"))?;
+        snapshot
+            .save(path)
+            .map_err(|e| anyhow::anyhow!("writing {}: {e}", path.display()))?;
+        Ok(format!(
+            "rendered {width}x{height} with {} -> {}",
+            snapshot.adapter,
+            path.display()
+        ))
+    }
+
     fn info_cloud(&self, path: &Path) -> anyhow::Result<String> {
         let cloud = self.load(path)?;
         let b = cloud.bounds;
@@ -258,6 +393,45 @@ impl Cli {
         out.push_str(&format!("scalar fields: {}\n", cloud.scalar_fields.len()));
         Ok(out)
     }
+}
+
+fn numbered(path: &Path, index: usize) -> PathBuf {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("cloud");
+    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("laz");
+    path.with_file_name(format!("{stem}-{}{}", index + 1, dot_ext(ext)))
+}
+
+/// `.ext` or an empty string when the extension is missing.
+fn dot_ext(ext: &str) -> String {
+    if ext.is_empty() {
+        String::new()
+    } else {
+        format!(".{ext}")
+    }
+}
+
+/// Parses `1600x900` (also accepts `1600X900` and `1600*900`).
+fn parse_size(text: &str) -> anyhow::Result<(u32, u32)> {
+    let lower = text.to_ascii_lowercase();
+    let (w, h) = lower
+        .split_once('x')
+        .or_else(|| lower.split_once('*'))
+        .ok_or_else(|| anyhow::anyhow!("--size wants WIDTHxHEIGHT, got '{text}'"))?;
+    let width: u32 = w
+        .trim()
+        .parse()
+        .map_err(|_| anyhow::anyhow!("--size width must be a number, got '{w}'"))?;
+    let height: u32 = h
+        .trim()
+        .parse()
+        .map_err(|_| anyhow::anyhow!("--size height must be a number, got '{h}'"))?;
+    if width == 0 || height == 0 {
+        bail!("--size must be positive, got '{text}'");
+    }
+    Ok((width.min(8192), height.min(8192)))
 }
 
 fn pair(args: &[PathBuf], flag: &str) -> anyhow::Result<(PathBuf, PathBuf)> {

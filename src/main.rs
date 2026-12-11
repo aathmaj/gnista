@@ -19,11 +19,27 @@ fn main() -> anyhow::Result<()> {
         .skip(1)
         .map(PathBuf::from)
         .find(|p| p.exists());
-    run_gui(start)
+    let demo = cli
+        .demo
+        .as_deref()
+        .and_then(pointforge::examples::SampleKind::parse);
+    if cli.demo.is_some() && demo.is_none() {
+        eprintln!(
+            "error: unknown demo '{}'; pick one of: {}",
+            cli.demo.as_deref().unwrap_or_default(),
+            pointforge::examples::SampleKind::ALL
+                .iter()
+                .map(|k| k.name())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        std::process::exit(2);
+    }
+    run_gui(start, demo)
 }
 
 /// Opens the workstation window, optionally importing a file at startup.
-fn run_gui(start: Option<PathBuf>) -> anyhow::Result<()> {
+fn run_gui(start: Option<PathBuf>, demo: Option<pointforge::examples::SampleKind>) -> anyhow::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(format!(
@@ -46,6 +62,9 @@ fn run_gui(start: Option<PathBuf>) -> anyhow::Result<()> {
             let mut app = PointForgeApp::new();
             if let Some(path) = start {
                 app.open_path(path);
+            }
+            if let Some(kind) = demo {
+                app.load_demo(kind);
             }
             Ok(Box::new(app) as Box<dyn eframe::App>)
         }),

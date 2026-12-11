@@ -18,7 +18,7 @@ use crate::octree::DEFAULT_VOXEL_POINTS;
 use crate::ops::history::{AddCloud, History};
 use crate::ops::measure::{Angle, Polyline, Segment};
 use crate::render::Camera;
-use crate::render::scene::{VRAM_BUDGET_DEFAULT, ViewSettings};
+use crate::render::scene::{VRAM_BUDGET_DEFAULT, VRAM_BUDGET_MAX, VRAM_BUDGET_MIN, ViewSettings};
 use crate::scene::SceneCloud;
 
 /// Severity of a console entry.
@@ -185,6 +185,23 @@ impl Project {
             .iter()
             .find_map(|item| spec_of(item, id))
             .cloned()
+    }
+
+    /// Changes the GPU cache size, clamped to what the renderer can hold.
+    ///
+    /// The viewport rebuilds its renderer when the budget changes, so the new
+    /// value takes effect on the next frame without dropping the clouds.
+    pub fn set_vram_budget(&mut self, bytes: u64) {
+        let clamped = bytes.clamp(VRAM_BUDGET_MIN, VRAM_BUDGET_MAX);
+        if clamped == self.vram_budget {
+            return;
+        }
+        self.vram_budget = clamped;
+        self.view.point_budget = (clamped / 16).max(1_000);
+        self.log_info(format!(
+            "VRAM budget set to {} M points",
+            clamped / (1_000_000 * 16)
+        ));
     }
 
     /// Removes a cloud from the tree and from the resident set.

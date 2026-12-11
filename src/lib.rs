@@ -19,6 +19,7 @@ pub mod cli;
 pub mod cloud;
 pub mod consts;
 pub mod error;
+pub mod examples;
 pub mod formats;
 pub mod io;
 pub mod job;

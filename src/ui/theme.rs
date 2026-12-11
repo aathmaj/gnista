@@ -7,6 +7,18 @@ use egui::{Color32, CornerRadius, Stroke, Visuals};
 pub const VIEWPORT_BG: Color32 = Color32::from_rgb(18, 19, 22);
 /// Accent used for selections, sliders and progress bars.
 pub const ACCENT: Color32 = Color32::from_rgb(96, 165, 250);
+
+/// Background of data panels (plots, tables) inside a dock tab.
+pub const PANEL_BG: Color32 = Color32::from_rgb(24, 26, 30);
+
+/// Plot grid lines and separators.
+pub const GRID: Color32 = Color32::from_rgb(48, 52, 58);
+
+/// Primary text on panels.
+pub const TEXT: Color32 = Color32::from_rgb(226, 232, 240);
+
+/// Secondary text, axis labels, hints.
+pub const MUTED: Color32 = Color32::from_rgb(138, 148, 162);
 /// Warning colour for cancellable jobs.
 pub const WARNING: Color32 = Color32::from_rgb(245, 176, 65);
 /// Error colour for failed jobs and modal notices.
