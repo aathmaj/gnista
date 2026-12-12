@@ -27,14 +27,7 @@ impl Frustum {
         let r2 = Vec4::new(m.x_axis.z, m.y_axis.z, m.z_axis.z, m.w_axis.z);
         let r3 = Vec4::new(m.x_axis.w, m.y_axis.w, m.z_axis.w, m.w_axis.w);
         #[allow(clippy::needless_range_loop)]
-        let p = [
-            r3 + r0,
-            r3 - r0,
-            r3 + r1,
-            r3 - r1,
-            r3 + r2,
-            r3 - r2,
-        ];
+        let p = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r3 + r2, r3 - r2];
         Self {
             planes: p.map(normalize_plane),
         }
@@ -185,5 +178,27 @@ mod tests {
         let near = estimate_sse([-1.0; 3], [1.0; 3], 0.01, [0.0, 0.0, -5.0], &opts);
         let far = estimate_sse([-1.0; 3], [1.0; 3], 0.01, [0.0, 0.0, -500.0], &opts);
         assert!(near > far);
+    }
+}
+#[cfg(test)]
+mod depth_tests {
+    use super::*;
+    use crate::render::projection::{perspective, view};
+
+    #[test]
+    fn near_plane_matches_the_wgpu_depth_range() {
+        let proj = perspective(60f32.to_radians(), 1.6, 0.5, 100.0);
+        // Looks down +Z from the origin.
+        let f = Frustum::from_view_proj(proj * view(Vec3::ZERO, Vec3::Z, Vec3::Y));
+        assert!(!f.sphere_outside(Vec3::new(0.0, 0.0, 1.0), 0.01));
+        // In front of the camera but closer than the near plane.
+        assert!(f.sphere_outside(Vec3::new(0.0, 0.0, 0.1), 0.01));
+        // Behind the camera must be rejected: with an inverted near plane this
+        // is exactly the case that silently survives.
+        assert!(f.sphere_outside(Vec3::new(0.0, 0.0, -1.0), 0.01));
+        // Beyond the far plane.
+        assert!(f.sphere_outside(Vec3::new(0.0, 0.0, 101.0), 0.01));
+        // Far off to the side.
+        assert!(f.sphere_outside(Vec3::new(50.0, 0.0, 1.0), 0.01));
     }
 }

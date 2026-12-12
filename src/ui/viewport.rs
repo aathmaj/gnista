@@ -462,6 +462,8 @@ pub fn snapshot(
     }
 }
 
+pub const BACKGROUND: [f32; 4] = [0.07, 0.075, 0.086, 1.0];
+
 /// Renders `clouds` offscreen and returns tightly packed RGBA8 rows.
 ///
 /// This is the screenshot path: it builds a throwaway [`PointRenderer`] (so the
@@ -474,23 +476,38 @@ pub fn capture_snapshot(
     height: u32,
     camera: &crate::render::Camera,
     view: &ViewSettings,
+    background: [f32; 4],
     vram_budget: u64,
 ) -> Result<Vec<u8>, crate::error::Error> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        force_fallback_adapter: false,
-        compatible_surface: None,
-        apply_limit_buckets: false,
-    }))
-    .map_err(|e| crate::error::Error::invalid(format!("no GPU adapter for the capture: {e}")))?;
-    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        label: Some("pointforge-capture"),
-        required_features: wgpu::Features::empty(),
-        required_limits: adapter.limits(),
-        ..Default::default()
-    }))
-    .map_err(|e| crate::error::Error::invalid(format!("cannot open a GPU device: {e}")))?;
+    let context = crate::render::device::shared()?;
+    capture_snapshot_on(
+        &context.device,
+        &context.queue,
+        clouds,
+        width,
+        height,
+        camera,
+        view,
+        background,
+        vram_budget,
+    )
+}
+
+/// Like [`capture_snapshot`], but reuses an existing device and queue.
+///
+/// Callers that already own a GPU context (the CLI exporter, tests, future
+/// tools) should prefer this so the process creates only one adapter.
+pub fn capture_snapshot_on(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    clouds: &[UploadedCloud],
+    width: u32,
+    height: u32,
+    camera: &crate::render::Camera,
+    view: &ViewSettings,
+    background: [f32; 4],
+    vram_budget: u64,
+) -> Result<Vec<u8>, crate::error::Error> {
     let (width, height) = (width.max(1), height.max(1));
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -508,7 +525,7 @@ pub fn capture_snapshot(
         view_formats: &[],
     });
     let view_tex = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let mut renderer = PointRenderer::build(&device, queue.clone(), format, vram_budget);
+    let mut renderer = PointRenderer::build(device, queue.clone(), format, vram_budget);
     let refs: Vec<&UploadedCloud> = clouds.iter().collect();
     let budget = view.point_budget.max(1_000) * VERTEX_BYTES as u64;
     renderer.set_budget(budget);
@@ -545,10 +562,10 @@ pub fn capture_snapshot(
                 depth_slice: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: 0.07,
-                        g: 0.075,
-                        b: 0.086,
-                        a: 1.0,
+                        r: background[0] as f64,
+                        g: background[1] as f64,
+                        b: background[2] as f64,
+                        a: background[3] as f64,
                     }),
                     store: wgpu::StoreOp::Store,
                 },
@@ -560,10 +577,10 @@ pub fn capture_snapshot(
         });
         renderer.render_into_with_depth(&mut pass, [width, height], &plan, camera, view, &refs);
     }
-    let bytes_per_row = width * 4;
+    let (unpadded_row, padded_row) = readback_rows(width);
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("pointforge-capture-readback"),
-        size: (bytes_per_row * height) as u64,
+        size: (padded_row * height as usize) as u64,
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
@@ -578,7 +595,7 @@ pub fn capture_snapshot(
             buffer: &readback,
             layout: wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(bytes_per_row),
+                bytes_per_row: Some(padded_row as u32),
                 rows_per_image: Some(height),
             },
         },
@@ -599,16 +616,35 @@ pub fn capture_snapshot(
     rx.recv()
         .map_err(|_| crate::error::Error::invalid("the read-back was dropped"))?
         .map_err(|e| crate::error::Error::invalid(format!("cannot map the read-back: {e}")))?;
-    let mut rgba = Vec::with_capacity((bytes_per_row * height) as usize);
+    let mut rgba = Vec::with_capacity(unpadded_row * height as usize);
     {
         let mapped = readback
             .slice(..)
             .get_mapped_range()
             .map_err(|e| crate::error::Error::invalid(format!("read-back view: {e}")))?;
-        rgba.extend_from_slice(&mapped);
+        unpack_rows(&mapped, unpadded_row, padded_row, height, &mut rgba);
     }
     readback.unmap();
     Ok(rgba)
+}
+
+/// Byte widths of one image row before and after the 256-byte copy alignment.
+fn readback_rows(width: u32) -> (usize, usize) {
+    let unpadded = width as usize * 4;
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
+    (unpadded, unpadded.div_ceil(align) * align)
+}
+
+/// Copies the valid pixels out of a row-padded texture read-back.
+fn unpack_rows(mapped: &[u8], unpadded: usize, padded: usize, height: u32, out: &mut Vec<u8>) {
+    if padded == unpadded {
+        out.extend_from_slice(&mapped[..unpadded * height as usize]);
+        return;
+    }
+    for row in 0..height as usize {
+        let start = row * padded;
+        out.extend_from_slice(&mapped[start..start + unpadded]);
+    }
 }
 
 /// How the drag gesture in the viewport selects points.
@@ -622,7 +658,9 @@ pub enum SelectMode {
 /// Every dockable pane of the workstation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tab {
-    /// The 3D view with the scene hierarchy.
+    /// The 3D view: the central pane of the workstation.
+    View,
+    /// The scene hierarchy.
     SceneTree,
     /// Camera & point budget, rarer settings.
     Properties,
@@ -639,6 +677,7 @@ pub enum Tab {
 impl Tab {
     pub fn title(&self) -> &'static str {
         match self {
+            Tab::View => "3D View",
             Tab::SceneTree => "Scene",
             Tab::Properties => "Properties",
             Tab::Console => "Console",
@@ -651,11 +690,9 @@ impl Tab {
 
 /// The docked layout of the workstation.
 ///
-/// The 3D view lives *inside* this dock area: [`Viewport::ui`] reserves its
-/// rectangle, opens the dock around it with
-/// `DockArea::show_inside_with_custom_view` and then paints the clouds into
-/// it. Panes stay draggable and resizable while the view keeps the whole
-/// remaining area, so the viewport never has to be moved next to the tabs.
+/// The 3D view lives *inside* this dock area as [`Tab::View`]: the tab body
+/// hands its rectangle back to [`Viewport::view_inside`], so panes stay
+/// draggable and resizable while the view keeps the whole remaining area.
 pub struct DockHost {
     pub dock: DockState<Tab>,
     /// Area the dock occupies this frame (leaves and separators).
@@ -666,12 +703,18 @@ pub struct DockHost {
 
 impl Default for DockHost {
     fn default() -> Self {
-        let mut dock = DockState::new(vec![Tab::SceneTree]);
+        // View first, then carve the side panels out of the root; the order
+        // keeps the 3D view as a normal dock tab so it stays resizable and
+        // draggable like every other pane.
+        let mut dock = DockState::new(vec![Tab::View]);
         let surface = dock.main_surface_mut();
-        let [left, right] = surface.split_left(NodeIndex::root(), 0.24, vec![Tab::SceneTree]);
-        let [left_top, left_bottom] = surface.split_below(left, 0.65, vec![Tab::Console]);
-        let _ = surface.split_below(right, 0.45, vec![Tab::Properties, Tab::Measurements]);
-        let _ = (left_top, left_bottom);
+        let [view, left] = surface.split_left(NodeIndex::root(), 0.78, vec![Tab::SceneTree]);
+        let [view, right] =
+            surface.split_right(view, 0.76, vec![Tab::Properties, Tab::Measurements]);
+        let [view, _bottom] = surface.split_below(view, 0.76, vec![Tab::Console]);
+        let [_properties, data] =
+            surface.split_below(right, 0.55, vec![Tab::Profile, Tab::Histogram]);
+        let _ = (view, left, data);
         Self {
             dock,
             frame_rect: Rect::ZERO,
@@ -689,7 +732,6 @@ impl DockHost {
             view_rect: Rect::ZERO,
         }
     }
-
 }
 
 /// Persistent viewport interaction state.
@@ -731,7 +773,6 @@ impl Viewport {
         // only after the leaves of this frame are laid out, so the 3D view
         // draws itself from the tab bodies through `reentry`.
         self.dock.frame_rect = ui.available_rect_before_wrap();
-        let frame_rect = self.dock.frame_rect;
         let mut view_rect = self.dock.view_rect;
         {
             let viewport_ptr: *mut Viewport = self;
@@ -742,7 +783,7 @@ impl Viewport {
                 // still owns the viewport exclusively.
                 let viewport: &mut Viewport = unsafe { &mut *viewport_ptr };
                 match tab {
-                    Tab::SceneTree => viewport.view_inside(ui, rect, project, render_state),
+                    Tab::View => viewport.view_inside(ui, rect, project, render_state),
                     Tab::Profile => crate::ui::data_views::profile(ui, project, rect),
                     Tab::Histogram => crate::ui::data_views::histogram(ui, project, rect),
                     _ => {}
@@ -751,13 +792,13 @@ impl Viewport {
             let mut pane = Pane {
                 project,
                 panes,
-                frame_rect,
                 view_rect,
                 reentry: &mut reentry,
             };
             let style = DockStyle::from_egui(ui.style().as_ref());
             DockArea::new(&mut dock_host.dock)
                 .style(style)
+                .show_close_buttons(false)
                 .show_leaf_close_all_buttons(false)
                 .show_leaf_collapse_buttons(false)
                 .show_add_buttons(false)
@@ -962,7 +1003,11 @@ impl Viewport {
         {
             painter.circle_stroke(s, 5.0, Stroke::new(1.0, Color32::WHITE));
         }
-        draw_axis_gizmo(&painter, rect, &project.camera);
+        if project.view.show_gizmo {
+            draw_axis_gizmo(&painter, rect, &project.camera);
+            draw_scale_bar(&painter, rect, &project.camera);
+            draw_north_arrow(&painter, rect, &project.camera);
+        }
     }
 
     fn push_callback(
@@ -1112,6 +1157,123 @@ pub fn apply_selection(
     project.last_status = format!("{total} points selected");
 }
 
+/// Rounds `value` to the nearest 1/2/5 × 10ⁿ step, the usual scale-bar
+/// progression.
+fn nice_length(value: f64) -> f64 {
+    if !value.is_finite() || value <= 0.0 {
+        return 1.0;
+    }
+    let exponent = value.log10().floor();
+    let base = 10f64.powf(exponent);
+    let fraction = value / base;
+    let step = if fraction < 1.5 {
+        1.0
+    } else if fraction < 3.5 {
+        2.0
+    } else if fraction < 7.5 {
+        5.0
+    } else {
+        10.0
+    };
+    step * base
+}
+
+fn trim_number(value: f64) -> String {
+    let text = format!("{value:.3}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// Human label for a world length, assuming metres like every point-cloud
+/// tool that does not carry units.
+fn format_length(value: f64) -> String {
+    if value >= 1000.0 {
+        format!("{} km", trim_number(value / 1000.0))
+    } else if value >= 1.0 || value == 0.0 {
+        format!("{} m", trim_number(value))
+    } else {
+        format!("{} cm", trim_number(value * 100.0))
+    }
+}
+
+/// Scale bar in the lower-left corner: a round world length whose pixel
+/// length is chosen from the camera's world-units-per-screen-height.
+fn draw_scale_bar(painter: &egui::Painter, rect: Rect, camera: &crate::render::Camera) {
+    if rect.width() < 90.0 || rect.height() < 60.0 {
+        return;
+    }
+    let world_height = match camera.projection {
+        crate::render::Projection::Perspective => {
+            camera.distance.max(1e-9) * camera.world_per_unit()
+        }
+        crate::render::Projection::Orthographic => camera.ortho_height.max(1e-9),
+    };
+    let world_per_pixel = world_height / rect.height() as f64;
+    let target = (rect.width() as f64 * 0.28).clamp(50.0, 140.0);
+    let world = nice_length(world_per_pixel * target);
+    let length = (world / world_per_pixel) as f32;
+    if !length.is_finite() || length <= 1.0 {
+        return;
+    }
+    let y = rect.bottom() - 18.0;
+    let x0 = rect.left() + 16.0;
+    let x1 = x0 + length.min(rect.width() - 40.0);
+    let stroke = Stroke::new(1.5, Color32::WHITE);
+    painter.line_segment([egui::pos2(x0, y), egui::pos2(x1, y)], stroke);
+    painter.line_segment([egui::pos2(x0, y - 5.0), egui::pos2(x0, y + 5.0)], stroke);
+    painter.line_segment([egui::pos2(x1, y - 5.0), egui::pos2(x1, y + 5.0)], stroke);
+    painter.text(
+        egui::pos2((x0 + x1) / 2.0, y - 7.0),
+        egui::Align2::CENTER_BOTTOM,
+        format_length(world),
+        egui::FontId::monospace(11.0),
+        Color32::WHITE,
+    );
+}
+
+/// Small "N" arrow pointing towards world +Y, drawn beside the axis gizmo.
+fn draw_north_arrow(painter: &egui::Painter, rect: Rect, camera: &crate::render::Camera) {
+    if rect.width() < 90.0 || rect.height() < 90.0 {
+        return;
+    }
+    let base = egui::pos2(rect.left() + 26.0, rect.top() + 40.0);
+    let (r, u) = (camera.right(), camera.up());
+    let (sx, sy) = (r[1] as f32, -u[1] as f32);
+    let len = (sx * sx + sy * sy).sqrt();
+    let color = Color32::from_rgb(120, 210, 110);
+    if len < 0.08 {
+        // Looking straight up or down: draw a ring so north stays visible.
+        painter.circle_stroke(base, 9.0, Stroke::new(1.5, color));
+        painter.text(
+            base,
+            egui::Align2::CENTER_CENTER,
+            "N",
+            egui::FontId::proportional(10.0),
+            color,
+        );
+        return;
+    }
+    let dir = egui::vec2(sx / len, sy / len);
+    let tip = base + dir * 22.0;
+    let side = egui::vec2(-dir.y, dir.x);
+    painter.line_segment([base, tip], Stroke::new(1.8, color));
+    painter.add(Shape::convex_polygon(
+        vec![
+            tip,
+            tip - dir * 8.0 + side * 4.0,
+            tip - dir * 8.0 - side * 4.0,
+        ],
+        color,
+        Stroke::NONE,
+    ));
+    painter.text(
+        base - dir * 10.0,
+        egui::Align2::CENTER_CENTER,
+        "N",
+        egui::FontId::proportional(10.0),
+        color,
+    );
+}
+
 /// Orientation gizmo: three coloured axis arrows showing where world X/Y/Z
 /// point on screen. Axes pointing away from the viewer are drawn first.
 fn draw_axis_gizmo(painter: &egui::Painter, rect: Rect, camera: &crate::render::Camera) {
@@ -1210,8 +1372,6 @@ pub fn no_extra_panes(_: &mut Ui, _: Tab, _: &mut Project) {}
 struct Pane<'a> {
     project: &'a mut Project,
     panes: &'a mut (dyn FnMut(&mut Ui, Tab, &mut Project) + Sync),
-    /// Dock area of this frame, published by [`Viewport::ui`].
-    frame_rect: Rect,
     /// Solved view rectangle of this frame.
     view_rect: Rect,
     /// Draws one view into `rect` (the 3D clouds or a 2D data view).
@@ -1285,10 +1445,17 @@ impl TabViewer for Pane<'_> {
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut Tab) {
         let rect = ui.available_rect_before_wrap();
-        // Tab bodies run after the dock laid its leaves out, so the view
-        // rectangle is solved here from this frame's leaf rects.
-        self.view_rect = solve_view_rect(self.frame_rect, &DockState::new(vec![Tab::SceneTree]));
+        // The 3D view owns its tab body: reserve the rectangle, then let the
+        // viewport draw and interact with it. Every other tab is a normal
+        // egui panel; the 2D data views draw themselves into the same rect.
+        if *tab == Tab::View {
+            ui.allocate_rect(rect, Sense::hover());
+            self.view_rect = rect;
+            (self.reentry)(ui, *tab, rect, self.project);
+            return;
+        }
         match tab {
+            Tab::View => unreachable!("handled above"),
             Tab::SceneTree => {
                 if crate::ui::db_tree::show(ui, self.project).is_some() {
                     self.project.last_status = "Cloud selected".to_string();
@@ -1300,10 +1467,116 @@ impl TabViewer for Pane<'_> {
             Tab::Profile | Tab::Histogram => {}
         }
         (self.panes)(ui, *tab, self.project);
-        // The scene tab shows the 3D view behind its content; every other
-        // data view draws itself here.
-        if *tab != Tab::SceneTree {
-            (self.reentry)(ui, *tab, rect, self.project);
+        match tab {
+            Tab::Profile | Tab::Histogram => {
+                (self.reentry)(ui, *tab, rect, self.project);
+            }
+            _ => {}
+        }
+    }
+}
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+
+    #[test]
+    fn scale_bar_rounds_to_one_two_five() {
+        assert_eq!(nice_length(0.37), 0.5);
+        assert_eq!(nice_length(1.4), 1.0);
+        assert_eq!(nice_length(2.6), 2.0);
+        assert_eq!(nice_length(6.1), 5.0);
+        assert_eq!(nice_length(9.0), 10.0);
+        assert_eq!(nice_length(0.0), 1.0);
+        assert!(nice_length(f64::NAN).is_finite());
+    }
+
+    #[test]
+    fn scale_bar_labels_use_readable_units() {
+        assert_eq!(format_length(2.5), "2.5 m");
+        assert_eq!(format_length(1000.0), "1 km");
+        assert_eq!(format_length(0.25), "25 cm");
+        assert_eq!(format_length(0.0), "0 m");
+    }
+
+    #[test]
+    fn every_tab_has_a_title() {
+        for tab in [
+            Tab::View,
+            Tab::SceneTree,
+            Tab::Properties,
+            Tab::Console,
+            Tab::Measurements,
+            Tab::Profile,
+            Tab::Histogram,
+        ] {
+            assert!(!tab.title().is_empty());
+        }
+    }
+
+    #[test]
+    fn default_layout_contains_the_view_and_every_pane() {
+        let host = DockHost::default();
+        let mut tabs: Vec<Tab> = Vec::new();
+        for node in host.dock.main_surface().iter() {
+            for tab in node.iter_tabs() {
+                tabs.push(*tab);
+            }
+        }
+        for expected in [
+            Tab::View,
+            Tab::SceneTree,
+            Tab::Properties,
+            Tab::Console,
+            Tab::Measurements,
+            Tab::Profile,
+            Tab::Histogram,
+        ] {
+            assert!(tabs.contains(&expected), "missing {expected:?}");
+        }
+        assert_eq!(
+            tabs.iter().filter(|tab| **tab == Tab::View).count(),
+            1,
+            "the 3D view must be unique"
+        );
+    }
+}
+
+#[cfg(test)]
+mod readback_tests {
+    use super::*;
+
+    #[test]
+    fn rows_are_padded_to_the_copy_alignment() {
+        assert_eq!(readback_rows(320), (1280, 1280));
+        let (unpadded, padded) = readback_rows(401);
+        assert_eq!(unpadded, 1604);
+        assert_eq!(padded % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize, 0);
+        assert!(padded >= unpadded);
+    }
+
+    #[test]
+    fn unpacking_drops_the_row_padding() {
+        let (unpadded, padded) = readback_rows(3); // 12 -> 256 bytes per row
+        assert_ne!(unpadded, padded);
+        let height = 4u32;
+        let mut mapped = vec![0u8; padded * height as usize];
+        for row in 0..height as usize {
+            for byte in 0..unpadded {
+                mapped[row * padded + byte] = (row * 10 + byte) as u8;
+            }
+            // Garbage in the padding must never leak into the image.
+            for byte in unpadded..padded {
+                mapped[row * padded + byte] = 0xFF;
+            }
+        }
+        let mut out = Vec::new();
+        unpack_rows(&mapped, unpadded, padded, height, &mut out);
+        assert_eq!(out.len(), unpadded * height as usize);
+        for row in 0..height as usize {
+            assert_eq!(
+                &out[row * unpadded..(row + 1) * unpadded],
+                &mapped[row * padded..row * padded + unpadded]
+            );
         }
     }
 }

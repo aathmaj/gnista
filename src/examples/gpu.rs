@@ -12,9 +12,7 @@ use anyhow::{Context, bail};
 
 use crate::cloud::{Cloud, RenderColorSpec};
 use crate::render::camera::{Camera, NavigationMode};
-use crate::render::renderer::{
-    ChunkCache, GpuPoint, UploadedCloud, VERTEX_BYTES, plan_frame,
-};
+use crate::render::renderer::{ChunkCache, GpuPoint, UploadedCloud, VERTEX_BYTES, plan_frame};
 use crate::render::{Projection, ViewSettings};
 
 /// Resolution, camera and shading of one headless frame.
@@ -44,7 +42,7 @@ impl Default for RenderOptions {
             pitch: 25.0,
             projection: Projection::Perspective,
             view: ViewSettings::default(),
-            background: [0.075, 0.082, 0.094, 1.0],
+            background: crate::ui::viewport::BACKGROUND,
         }
     }
 }
@@ -64,8 +62,7 @@ impl Snapshot {
     /// Writes the frame as a PNG file.
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
         if let Some(dir) = path.parent() {
-            std::fs::create_dir_all(dir)
-                .with_context(|| format!("creating {}", dir.display()))?;
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         }
         let encoder = image::codecs::png::PngEncoder::new(std::fs::File::create(path)?);
         image::ImageEncoder::write_image(
@@ -80,11 +77,15 @@ impl Snapshot {
     }
 
     /// Fraction of non-background pixels, a cheap sanity signal.
+    /// Share of pixels that differ from the clear colour.
+    ///
+    /// The capture target is sRGB, so the linear clear colour is encoded
+    /// before it is compared with the bytes the read-back returns.
     pub fn coverage(&self, background: [f32; 4]) -> f32 {
         let bg = [
-            (background[0] * 255.0) as u8,
-            (background[1] * 255.0) as u8,
-            (background[2] * 255.0) as u8,
+            srgb_byte(background[0]),
+            srgb_byte(background[1]),
+            srgb_byte(background[2]),
         ];
         let mut lit = 0usize;
         let total = (self.width * self.height).max(1) as usize;
@@ -99,6 +100,17 @@ impl Snapshot {
         }
         lit as f32 / total as f32
     }
+}
+
+/// Encodes one linear colour channel the way the sRGB attachment stores it.
+fn srgb_byte(c: f32) -> u8 {
+    let c = c.clamp(0.0, 1.0);
+    let s = if c <= 0.003_130_8 {
+        12.92 * c
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    };
+    (s * 255.0).round() as u8
 }
 
 /// Camera framing every cloud in `clouds`.
@@ -149,7 +161,7 @@ pub fn upload(cloud: &Cloud, spec: &RenderColorSpec) -> UploadedCloud {
     let Some(index) = index else {
         return UploadedCloud::from_parts(cloud.id, origin, Vec::new(), Vec::new());
     };
-    let nodes = index.nodes;
+    let mut nodes = index.nodes;
     // Nodes carry world coordinates for culling; the renderer works in the
     // cloud-local space the vertex positions live in.
     for node in nodes.iter_mut() {
@@ -176,19 +188,16 @@ pub fn upload(cloud: &Cloud, spec: &RenderColorSpec) -> UploadedCloud {
     UploadedCloud::from_parts(cloud.id, origin, points, nodes)
 }
 /// Renders `clouds` offscreen and returns the read-back frame.
-pub fn render(clouds: &[Cloud], specs: &[RenderColorSpec], opts: &RenderOptions) -> anyhow::Result<Snapshot> {
+pub fn render(
+    clouds: &[Cloud],
+    specs: &[RenderColorSpec],
+    opts: &RenderOptions,
+) -> anyhow::Result<Snapshot> {
     if clouds.is_empty() {
         bail!("nothing to render: no clouds");
     }
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        force_fallback_adapter: false,
-        compatible_surface: None,
-        apply_limit_buckets: false,
-    }))
-    .map_err(|e| anyhow::anyhow!("no GPU adapter available: {e}"))?;
-    let info = adapter.get_info();
+    let context = crate::render::device::shared().map_err(|e| anyhow::anyhow!("{e}"))?;
+    let info = context.adapter.get_info();
 
     let width = opts.width.max(16);
     let height = opts.height.max(16);
@@ -206,12 +215,15 @@ pub fn render(clouds: &[Cloud], specs: &[RenderColorSpec], opts: &RenderOptions)
     let budget = (total_points.max(1) as u64 * VERTEX_BYTES as u64).max(1 << 20) * 2;
     // The capture owns the device, the upload and the read-back, so the
     // headless frame and the interactive one share one code path.
-    let rgba = crate::ui::viewport::capture_snapshot(
+    let rgba = crate::ui::viewport::capture_snapshot_on(
+        &context.device,
+        &context.queue,
         &uploads,
         width,
         height,
         &camera,
         &view_settings,
+        opts.background,
         budget,
     )
     .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -264,8 +276,52 @@ mod tests {
         assert!(snapshot.points_drawn > 0, "nothing was drawn");
         let coverage = snapshot.coverage(opts.background);
         assert!(
-            coverage > 0.02,
+            coverage > 0.05,
             "the splats did not reach the framebuffer (coverage {coverage})"
         );
+        // The splats must also land where the CPU projector says they do: a
+        // mirrored or offset view matrix would still light pixels, so compare
+        // the rendered extent with the projected one.
+        let cam = frame_camera(&clouds, &opts);
+        let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+        for c in &clouds {
+            for i in 0..c.data.len() {
+                if let Some((x, y, _)) = crate::render::projection::project_point(
+                    &cam,
+                    [opts.width as f32, opts.height as f32],
+                    c.data.point(i),
+                ) {
+                    lo[0] = lo[0].min(x);
+                    lo[1] = lo[1].min(y);
+                    hi[0] = hi[0].max(x);
+                    hi[1] = hi[1].max(y);
+                }
+            }
+        }
+        let (mut glo, mut ghi) = ([usize::MAX; 2], [0usize; 2]);
+        let bg = [
+            srgb_byte(opts.background[0]),
+            srgb_byte(opts.background[1]),
+            srgb_byte(opts.background[2]),
+        ];
+        for y in 0..snapshot.height as usize {
+            for x in 0..snapshot.width as usize {
+                let o = (y * snapshot.width as usize + x) * 4;
+                let p = &snapshot.rgba[o..o + 3];
+                if p.iter().zip(bg).any(|(a, b)| a.abs_diff(b) > 3) {
+                    glo[0] = glo[0].min(x);
+                    glo[1] = glo[1].min(y);
+                    ghi[0] = ghi[0].max(x);
+                    ghi[1] = ghi[1].max(y);
+                }
+            }
+        }
+        // Splats extend a pixel or two past the projected point centres.
+        for k in 0..2 {
+            assert!(
+                (glo[k] as f32 - lo[k]).abs() <= 6.0 && (ghi[k] as f32 - hi[k]).abs() <= 6.0,
+                "rendered extent {glo:?}..{ghi:?} does not match projection {lo:?}..{hi:?}"
+            );
+        }
     }
 }

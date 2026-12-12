@@ -39,7 +39,10 @@ fn main() -> anyhow::Result<()> {
 }
 
 /// Opens the workstation window, optionally importing a file at startup.
-fn run_gui(start: Option<PathBuf>, demo: Option<pointforge::examples::SampleKind>) -> anyhow::Result<()> {
+fn run_gui(
+    start: Option<PathBuf>,
+    demo: Option<pointforge::examples::SampleKind>,
+) -> anyhow::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(format!(

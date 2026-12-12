@@ -243,8 +243,17 @@ fn colour_editor(ui: &mut Ui, project: &mut Project, id: u64, spec: &RenderColor
                     changed = true;
                 }
             });
-            if let Some(stats) = stats.as_ref() {
-                histogram(ui, stats, a, b, *map);
+            if let Some(stats) = stats.as_ref()
+                && let Some((a, b)) = histogram(ui, stats, a, b, *map)
+            {
+                next = RenderColorSpec::Scalar {
+                    attribute: attribute.clone(),
+                    map: *map,
+                    min: a,
+                    max: b,
+                    clamp: *clamp,
+                };
+                changed = true;
             }
         }
         RenderColorSpec::Uniform(rgb) => {
@@ -276,34 +285,116 @@ fn colour_editor(ui: &mut Ui, project: &mut Project, id: u64, spec: &RenderColor
     }
 }
 
-fn histogram(ui: &mut Ui, stats: &crate::cloud::ScalarStats, min: f32, max: f32, map: ColorMap) {
+/// Coloured histogram with two draggable range handles.
+///
+/// Returns the new `(min, max)` while either handle is dragged, so the caller
+/// can push it into the colour spec.
+fn histogram(
+    ui: &mut Ui,
+    stats: &crate::cloud::ScalarStats,
+    min: f32,
+    max: f32,
+    map: ColorMap,
+) -> Option<(f32, f32)> {
     let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width().min(240.0), 46.0),
+        egui::vec2(ui.available_width().min(240.0), 58.0),
         egui::Sense::hover(),
     );
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 2.0, egui::Color32::from_rgb(22, 24, 28));
-    let peak = stats.bins.iter().copied().max().unwrap_or(1).max(1) as f32;
+    let plot = egui::Rect::from_min_max(
+        rect.left_top(),
+        egui::pos2(rect.right(), rect.bottom() - 12.0),
+    );
     let span = (stats.max - stats.min).max(1e-9);
+    let t_of = |v: f32| ((v - stats.min) / span).clamp(0.0, 1.0);
+    let x_of = |v: f32| plot.left() + t_of(v) * plot.width();
+    let value_of = |x: f32| stats.min + ((x - plot.left()) / plot.width()).clamp(0.0, 1.0) * span;
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(plot, 2.0, egui::Color32::from_rgb(22, 24, 28));
+    let peak = stats.bins.iter().copied().max().unwrap_or(1).max(1) as f32;
     let n = stats.bins.len();
     for (i, count) in stats.bins.iter().enumerate() {
         let t = i as f32 / (n - 1).max(1) as f32;
-        let v = stats.min + t * span;
-        if v < min || v > max {
-            continue;
-        }
-        let c = map.sample(t);
-        let h = (*count as f32 / peak) * rect.height();
-        let x = rect.left() + t * rect.width();
         painter.rect_filled(
             egui::Rect::from_min_max(
-                egui::pos2(x, rect.bottom() - h),
-                egui::pos2(x + rect.width() / n as f32 + 0.5, rect.bottom()),
+                egui::pos2(
+                    plot.left() + t * plot.width(),
+                    plot.bottom() - (*count as f32 / peak) * plot.height(),
+                ),
+                egui::pos2(
+                    plot.left() + (i as f32 + 1.0) / n as f32 * plot.width() + 0.5,
+                    plot.bottom(),
+                ),
             ),
             0.0,
-            egui::Color32::from_rgb(c[0], c[1], c[2]),
+            {
+                let c = map.sample(t);
+                egui::Color32::from_rgb(c[0], c[1], c[2])
+            },
         );
     }
+    // Shade the values that the ramp currently ignores.
+    let shade = egui::Color32::from_black_alpha(140);
+    let (x_min, x_max) = (x_of(min), x_of(max));
+    painter.rect_filled(
+        egui::Rect::from_min_max(plot.left_top(), egui::pos2(x_min, plot.bottom())),
+        0.0,
+        shade,
+    );
+    painter.rect_filled(
+        egui::Rect::from_min_max(egui::pos2(x_max, plot.top()), plot.right_bottom()),
+        0.0,
+        shade,
+    );
+    let stroke = egui::Stroke::new(2.0, crate::ui::theme::ACCENT);
+    for x in [x_min, x_max] {
+        painter.line_segment(
+            [egui::pos2(x, plot.top()), egui::pos2(x, plot.bottom())],
+            stroke,
+        );
+        painter.circle_filled(
+            egui::pos2(x, plot.top() + 4.0),
+            3.0,
+            crate::ui::theme::ACCENT,
+        );
+    }
+    painter.text(
+        plot.left_bottom() + egui::vec2(1.0, 3.0),
+        egui::Align2::LEFT_TOP,
+        format!("{:.3}", stats.min),
+        egui::FontId::monospace(9.0),
+        crate::ui::theme::MUTED,
+    );
+    painter.text(
+        plot.right_bottom() + egui::vec2(-1.0, 3.0),
+        egui::Align2::RIGHT_TOP,
+        format!("{:.3}", stats.max),
+        egui::FontId::monospace(9.0),
+        crate::ui::theme::MUTED,
+    );
+
+    let handle = |ui: &mut Ui, x: f32, id: &'static str| {
+        let hit = egui::Rect::from_center_size(
+            egui::pos2(x, plot.center().y),
+            egui::vec2(12.0, plot.height()),
+        );
+        ui.interact(hit, ui.scope_id().with(id), egui::Sense::drag())
+    };
+    let min_response = handle(ui, x_min, "hist-min");
+    let max_response = handle(ui, x_max, "hist-max");
+    let epsilon = span * 0.001;
+    if let Some(pos) = min_response.interact_pointer_pos()
+        && min_response.dragged()
+    {
+        let value = value_of(pos.x).min(max - epsilon).max(stats.min);
+        return Some((value, max));
+    }
+    if let Some(pos) = max_response.interact_pointer_pos()
+        && max_response.dragged()
+    {
+        let value = value_of(pos.x).max(min + epsilon).min(stats.max);
+        return Some((min, value));
+    }
+    None
 }
 
 fn row(ui: &mut Ui, label: &str, value: &str) {

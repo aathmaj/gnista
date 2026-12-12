@@ -314,7 +314,7 @@ impl Cli {
             } else {
                 numbered(path, i)
             };
-            crate::io::export_clouds(&target, std::slice::from_ref(&cloud), &progress)
+            crate::io::export_clouds(&target, std::slice::from_ref(cloud), &progress)
                 .with_context(|| format!("writing {}", target.display()))?;
             lines.push(format!(
                 "wrote {} ({} points) to {}",
@@ -329,15 +329,25 @@ impl Cli {
     /// Renders a scene headlessly and saves it as a PNG.
     fn render_screenshot(&self, path: &Path) -> anyhow::Result<String> {
         let (width, height) = parse_size(&self.size)?;
-        let clouds = match &self.render {
-            Some(input) => vec![self.load(input)?],
-            None => self.demo_clouds()?,
+        let (clouds, specs) = match &self.render {
+            Some(input) => {
+                let clouds = vec![self.load(input)?];
+                let specs = clouds.iter().map(auto_color_spec).collect();
+                (clouds, specs)
+            }
+            None => {
+                let clouds = self.demo_clouds()?;
+                let spec =
+                    crate::examples::SampleKind::parse(self.demo.as_deref().unwrap_or("terrain"))
+                        .map(|kind| kind.color_spec())
+                        .unwrap_or(crate::cloud::RenderColorSpec::Rgb);
+                let specs = vec![spec; clouds.len()];
+                (clouds, specs)
+            }
         };
         if clouds.is_empty() {
             bail!("nothing to render");
         }
-        let spec = crate::cloud::RenderColorSpec::Rgb;
-        let specs = vec![spec; clouds.len()];
         let distance = match self.distance {
             Some(d) => {
                 if !(d.is_finite() && d > 0.0) {
@@ -362,6 +372,7 @@ impl Cli {
         }
         let snapshot = crate::examples::gpu::render(&clouds, &specs, &options)
             .map_err(|e| anyhow::anyhow!("rendering: {e}"))?;
+
         snapshot
             .save(path)
             .map_err(|e| anyhow::anyhow!("writing {}: {e}", path.display()))?;
@@ -396,10 +407,7 @@ impl Cli {
 }
 
 fn numbered(path: &Path, index: usize) -> PathBuf {
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("cloud");
+    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("cloud");
     let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("laz");
     path.with_file_name(format!("{stem}-{}{}", index + 1, dot_ext(ext)))
 }
@@ -414,6 +422,27 @@ fn dot_ext(ext: &str) -> String {
 }
 
 /// Parses `1600x900` (also accepts `1600X900` and `1600*900`).
+/// Picks the colouring that shows a loaded cloud best: its own RGB, then the
+/// ASPRS class palette, then an elevation ramp.
+fn auto_color_spec(cloud: &Cloud) -> crate::cloud::RenderColorSpec {
+    let data = &cloud.data;
+    if data.rgb.is_some() {
+        crate::cloud::RenderColorSpec::Rgb
+    } else if data.classification.is_some() {
+        crate::cloud::RenderColorSpec::Classification {
+            hide_invisible: false,
+        }
+    } else {
+        crate::cloud::RenderColorSpec::Scalar {
+            attribute: crate::cloud::ScalarAttribute::Elevation,
+            map: crate::cloud::ColorMap::Viridis,
+            min: 0.0,
+            max: 0.0,
+            clamp: true,
+        }
+    }
+}
+
 fn parse_size(text: &str) -> anyhow::Result<(u32, u32)> {
     let lower = text.to_ascii_lowercase();
     let (w, h) = lower
@@ -482,3 +511,55 @@ pub fn describe_format_error(err: &Error) -> String {
 
 /// Re-exported so `main` can configure clap without importing it.
 pub use clap::Parser as ClapParser;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn size_accepts_x_and_star() {
+        assert_eq!(parse_size("1600x900").unwrap(), (1600, 900));
+        assert_eq!(parse_size("1600X900").unwrap(), (1600, 900));
+        assert_eq!(parse_size("1600*900").unwrap(), (1600, 900));
+        assert_eq!(parse_size(" 800 x 600 ").unwrap(), (800, 600));
+    }
+
+    #[test]
+    fn size_rejects_zero_and_garbage() {
+        assert!(parse_size("0x100").is_err());
+        assert!(parse_size("100x0").is_err());
+        assert!(parse_size("wide").is_err());
+        assert!(parse_size("abcx100").is_err());
+        assert!(parse_size("100xabc").is_err());
+    }
+
+    #[test]
+    fn size_is_clamped_to_the_texture_limit() {
+        assert_eq!(parse_size("100000x20000").unwrap(), (8192, 8192));
+    }
+
+    #[test]
+    fn screenshot_colouring_prefers_rgb_then_classes_then_elevation() {
+        use crate::cloud::{CloudData, RenderColorSpec};
+
+        let mut data = CloudData::new();
+        data.push_point([0.0, 0.0, 0.0]);
+        let plain = Cloud::new_in_memory(1, "plain", data.clone());
+        assert!(matches!(
+            auto_color_spec(&plain),
+            RenderColorSpec::Scalar { .. }
+        ));
+
+        let mut classed = data.clone();
+        classed.classification = Some(vec![2]);
+        let classed = Cloud::new_in_memory(1, "classed", classed);
+        assert!(matches!(
+            auto_color_spec(&classed),
+            RenderColorSpec::Classification { .. }
+        ));
+
+        let mut coloured = data;
+        coloured.rgb = Some(vec![[10, 20, 30]]);
+        let coloured = Cloud::new_in_memory(1, "rgb", coloured);
+        assert!(matches!(auto_color_spec(&coloured), RenderColorSpec::Rgb));
+    }
+}

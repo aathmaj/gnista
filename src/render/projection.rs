@@ -53,10 +53,14 @@ pub fn orthographic(view_height: f32, aspect: f32, near: f32, far: f32) -> Mat4 
 }
 
 /// Builds the view matrix for a camera eye/direction pair.
+///
+/// The right axis is `up × forward`, matching [`Camera::right`] and therefore
+/// [`project_point`], so the GPU image and the CPU picking agree pixel for
+/// pixel.
 pub fn view(eye: Vec3, forward: Vec3, up: Vec3) -> Mat4 {
     let f = forward.normalize_or_zero();
-    let r = f.cross(up).normalize_or_zero();
-    let u = r.cross(f);
+    let u = up.normalize_or_zero();
+    let r = u.cross(f);
     Mat4::from_cols(
         Vec4::new(r.x, u.x, -f.x, 0.0),
         Vec4::new(r.y, u.y, -f.y, 0.0),

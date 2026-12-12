@@ -9,6 +9,31 @@ renders them with Eye-Dome Lighting at survey coordinates without vertex
 jitter, and gives you the editing, measurement and registration tools you need
 to turn raw scans into deliverables.
 
+## Screenshots
+
+| Terrain demo | Two overlapping scans |
+| --- | --- |
+| <img src="docs/terrain.png" width="420" alt="Terrain demo"> | <img src="docs/two-scans.png" width="420" alt="Two overlapping scans"> |
+
+| Building (`building.ply`) | COPC terrain (`terrain.copc.laz`) |
+| --- | --- |
+| <img src="docs/building.png" width="420" alt="Building facade"> | <img src="docs/from-file.png" width="420" alt="COPC terrain"> |
+
+All four are rendered headlessly from the checked-in data with
+`--screenshot` (see *Headless CLI* below).
+
+## Quick start
+
+```bash
+cargo run --release -- --demo terrain      # open the workstation on a demo scene
+cargo run --release -- examples/data/building.ply
+cargo run --release -- --info examples/data/terrain.copc.laz
+```
+
+`--demo <name>` builds a deterministic synthetic scene, so the viewer is
+usable without any data: `terrain`, `building`, `topography`, `vegetation`,
+`two-scans` and `ascii`.
+
 ## Features
 
 **Workstation UI** — dockable, resizable panels (`egui_dock`): scene
@@ -34,9 +59,10 @@ threads; the viewport shows a sparse preview immediately.
 
 - Relative-to-eye (`f64` world − `f64` eye → `f32`) transforms, so
   georeferenced UTM clouds stay rock-steady when you zoom to a bolt head.
-- Compute-side frustum culling and screen-space-error LOD traversal feeding an
-  LRU VRAM cache bounded by a 5M–100M point budget, drawn with
-  `draw_indirect`.
+- CPU frustum culling and screen-space-error LOD traversal feeding an
+  LRU VRAM cache bounded by a 5M–100M point budget; the visible chunks of a
+  cloud are stitched into one vertex buffer and drawn as a single instanced
+  call.
 - Two-pass WGSL Eye-Dome Lighting, round anti-aliased point sprites,
   adjustable point size, perspective and orthographic cameras.
 - Colour by RGB, elevation, intensity, ASPRS classification (editable palette
@@ -44,8 +70,9 @@ threads; the viewport shows a sparse preview immediately.
   Viridis / Turbo / Jet / Inferno / Magma / Plasma / Cividis / Greyscale ramps
   and interactive min/max ranges.
 - Interactive six-plane cross-section box (per-axis min/max sliders and face
-  toggles in the Properties panel) plus an axis orientation gizmo in the
-  viewport.
+  toggles in the Properties panel), axis orientation gizmo, scale bar and
+  north arrow in the viewport.
+- Turntable animation, `1`–`6` standard views, and a `F1` shortcut cheatsheet.
 
 **Editing & processing** (all asynchronous, with progress and cancellation)
 
@@ -77,6 +104,43 @@ pointforge --ror in.las out.las --radius 0.5 --k 4
 pointforge --icp scan-a.las scan-b.las merged.laz --iterations 50
 pointforge --info in.copc.laz
 ```
+
+Opening files and rendering images:
+
+A `--demo` screenshot uses that demo's own colouring; a `--render` file is
+coloured by its RGB attribute when present, otherwise by the ASPRS class
+palette or an elevation ramp.
+
+```text
+pointforge scan.laz                                  # GUI
+pointforge --demo terrain                            # GUI on a synthetic demo
+pointforge --demo terrain --write out.laz            # export the demo
+pointforge --render in.copc.laz --screenshot out.png # headless render
+pointforge --demo terrain --screenshot docs/terrain.png --size 1280x720 --distance 0.9
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--demo <name>` | Build a synthetic scene: `terrain`, `building`, `topography`, `vegetation`, `two-scans`, `ascii` |
+| `--seed <n>` | Seed for the demo generators (default `7`) |
+| `--render <file>` | Load a file for headless rendering instead of the GUI |
+| `--screenshot <png>` | Write the rendered frame to a PNG |
+| `--size <WxH>` | Render size (default `1600x900`) |
+| `--distance <k>` | Camera distance as a multiple of the cloud diagonal |
+| `--yaw <deg>` / `--pitch <deg>` | Camera orientation |
+| `--point-size <px>` | Splat diameter in pixels |
+| `--edl <true\|false>` / `--edl-strength <s>` | Eye-Dome Lighting toggle and strength |
+| `--voxel <size>` | Voxel size for `--subsample` |
+
+`examples/data/` ships reference scans used by the tests and screenshots:
+
+| File | Points | Notes |
+| --- | --- | --- |
+| `terrain.copc.laz` | 60 000 | real COPC file, UTM-like coordinates (~5e5, 4.1e6) |
+| `two-scans-1.laz` / `-2.laz` | 30 000 each | overlapping scans for ICP |
+| `building.ply` | 40 000 | facade, binary PLY with RGB |
+| `vegetation.e57` | 70 000 | multi-return airborne scan |
+| `survey.csv` | 5 000 | `X,Y,Z,R,G,B,Intensity,Classification` |
 
 ## Building
 
@@ -113,11 +177,16 @@ COPC support is behind the default `copc` feature; build with
 | Fly mode | View ▸ Fly mode, then `W A S D` + `Q`/`E` |
 | Lasso / box selection | `Shift` + left drag; `Space` toggles lasso ⇄ box |
 | Undo / redo | `Ctrl+Z` / `Ctrl+Y` |
+| Shortcut cheatsheet | `F1` |
+| Recent files | *File ▸ Recent* |
+| Turntable animation | View ▸ Turntable |
 | Cancel background jobs / clear tools | `Esc` (`Ctrl+Esc` cancels jobs) |
 
-Drag a file onto the window (or *File ▸ Import*) to open it. Import dialogs for
-ASCII files let you map X, Y, Z, R, G, B, intensity, classification and scalar
-columns; header names are matched automatically.
+Drag a file onto the window (or *File ▸ Import* or *File ▸ Recent*) to open
+it. Import dialogs for ASCII files let you map X, Y, Z, R, G, B, intensity,
+classification and scalar columns; header names are matched automatically.
+Scalar ranges can be dragged directly on the histograms in the Properties
+panel.
 
 ## Architecture
 

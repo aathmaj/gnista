@@ -12,7 +12,7 @@ use crate::project::Project;
 /// shows real scalars; the camera frames the union of the bounds so a two-scan
 /// demo does not land on one of the scans only.
 pub fn load(project: &mut Project, kind: SampleKind) {
-    let seed = 0x5eed_0000 ^ (project.seed as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    let seed = 0x5eed_0000 ^ (project.seed).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     let clouds = kind.build(seed);
     if clouds.is_empty() {
         project.notify(
@@ -32,13 +32,13 @@ pub fn load(project: &mut Project, kind: SampleKind) {
         }
         match &mut bounds {
             Some(b) => b.extend_box(&scene.cloud.bounds),
-            None => bounds = Some(scene.cloud.bounds.clone()),
+            None => bounds = Some(scene.cloud.bounds),
         }
     }
-    if let Some(bounds) = bounds {
-        if !bounds.is_empty() {
-            project.camera.frame_box(bounds.min, bounds.max);
-        }
+    if let Some(bounds) = bounds
+        && !bounds.is_empty()
+    {
+        project.camera.frame_box(bounds.min, bounds.max);
     }
     let points: u64 = project
         .tree
@@ -52,4 +52,34 @@ pub fn load(project: &mut Project, kind: SampleKind) {
         project.scenes.len(),
         points
     ));
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loads_points_and_frames_the_camera() {
+        let mut project = Project::new();
+        let before = project.camera.distance;
+        load(&mut project, SampleKind::Ascii);
+        assert_eq!(project.scenes.len(), 1);
+        assert!(!project.scenes[0].cloud.is_empty());
+        assert!(project.tree.is_visible(project.scenes[0].cloud.id));
+        assert!(project.camera.distance > 0.0);
+        assert!((project.camera.distance - before).abs() > f64::EPSILON || before == 0.0);
+    }
+
+    #[test]
+    fn two_scans_keeps_both_clouds() {
+        let mut project = Project::new();
+        load(&mut project, SampleKind::TwoScans);
+        assert_eq!(project.scenes.len(), SampleKind::TwoScans.cloud_count());
+        assert_eq!(project.scenes.len(), 2);
+        assert_ne!(
+            project.scenes[0].cloud.id, project.scenes[1].cloud.id,
+            "each cloud needs its own id"
+        );
+        let total: u64 = project.scenes.iter().map(|s| s.cloud.len() as u64).sum();
+        assert!(total > 0);
+    }
 }

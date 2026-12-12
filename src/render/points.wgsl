@@ -49,10 +49,11 @@ fn vs_main(@builtin(vertex_index) vi: u32, p: Point) -> VertexOut {
         vec2<f32>(-1.0, 1.0),
     );
     let corner = corners[vi];
-    // Relative-to-eye: the cloud origin travels as a high/low f32 split so the
-    // rounding happens in the shader after the subtraction.
-    let origin = cloud.origin_hi.xyz + cloud.origin_lo.xyz;
-    let clip = frame.view_proj * vec4<f32>(p.pos + origin, 1.0);
+    // Relative-to-eye: `view_proj` is rotation-only and the eye offset is local
+    // to this cloud's origin (high/low f32 split), so the subtraction that
+    // matters happens before any world-scale coordinate is multiplied.
+    let eye_local = cloud.origin_hi.xyz + cloud.origin_lo.xyz;
+    let clip = frame.view_proj * vec4<f32>(p.pos - eye_local, 1.0);
     if (clip.w <= 0.0001) {
         var hidden: VertexOut;
         hidden.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);

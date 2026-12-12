@@ -112,9 +112,7 @@ pub struct Rng {
 
 impl Rng {
     pub fn new(seed: u64) -> Self {
-        Self {
-            state: seed | 1,
-        }
+        Self { state: seed | 1 }
     }
 
     pub fn next_u64(&mut self) -> u64 {
@@ -211,8 +209,8 @@ fn terrain(rng: &mut Rng) -> Cloud {
     while data.len() < n {
         let x = rng.range(-25.0, 25.0);
         let y = rng.range(-25.0, 25.0);
-        let ground = 1.5 * smooth_noise(rng, x, y, 0.12, 1.0)
-            + 0.35 * smooth_noise(rng, x, y, 0.7, 1.0);
+        let ground =
+            1.5 * smooth_noise(rng, x, y, 0.12, 1.0) + 0.35 * smooth_noise(rng, x, y, 0.7, 1.0);
         let mut z = ground + rng.noise(0.02);
         let mut c = lerp3([90, 72, 48], [130, 108, 70], (ground + 2.0) / 4.0);
         let mut code = 2u8;
@@ -284,7 +282,8 @@ fn building(rng: &mut Rng) -> Cloud {
                 _ => [52, 66, 88],
             };
         }
-        let d = ((x - scanner[0]).powi(2) + (y - scanner[1]).powi(2) + (z - scanner[2]).powi(2)).sqrt();
+        let d =
+            ((x - scanner[0]).powi(2) + (y - scanner[1]).powi(2) + (z - scanner[2]).powi(2)).sqrt();
         let i = (1.0 / (d * d)).clamp(0.0, 1.0);
         data.push_point([x, y, z]);
         rgb.push(c);
@@ -326,9 +325,17 @@ fn vegetation(rng: &mut Rng) -> Cloud {
         let (z, code, returns) = if tree > 0.15 {
             let h = ground + (tree - 0.15) * 22.0;
             let returns = 1 + rng.below(4) as u8;
-            (rng.range(ground, h), if h - ground > 8.0 { 5 } else { 3 }, returns)
+            (
+                rng.range(ground, h),
+                if h - ground > 8.0 { 5 } else { 3 },
+                returns,
+            )
         } else {
-            (ground + rng.noise(0.05), if rng.unit() < 0.03 { 11 } else { 2 }, 1)
+            (
+                ground + rng.noise(0.05),
+                if rng.unit() < 0.03 { 11 } else { 2 },
+                1,
+            )
         };
         data.push_point([x, y, z]);
         class.push(code);

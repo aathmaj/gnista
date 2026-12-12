@@ -3,6 +3,7 @@
 
 pub mod camera;
 pub mod culling;
+pub mod device;
 pub mod picking;
 pub mod projection;
 pub mod renderer;

@@ -181,3 +181,76 @@ mod tests {
         assert!(query_box(&nodes, &chunks, &|_| [0.0; 3], &q).is_empty());
     }
 }
+#[cfg(test)]
+mod traversal_tests {
+    use super::*;
+    use crate::cloud::CloudData;
+    use crate::octree::build::build;
+    use crate::render::camera::Camera;
+    use crate::render::culling::Frustum;
+    use crate::render::projection;
+
+    #[test]
+    fn traversal_descends_to_leaf_chunks() {
+        let mut d = CloudData::new();
+        for x in 0..20 {
+            for y in 0..20 {
+                d.push_point([x as f64, y as f64, 0.0]);
+            }
+        }
+        let b = build(&d, d.bounds(), 16, None).unwrap();
+        let mut camera = Camera::default();
+        camera.frame_box(d.bounds().min, d.bounds().max);
+        let eye = camera.eye();
+        let fwd = camera.forward();
+        let up = camera.up();
+        let to_v3 = |v: [f64; 3]| glam::Vec3::new(v[0] as f32, v[1] as f32, v[2] as f32);
+        let proj = projection::perspective(camera.fov_y_rad as f32, 1.6, projection::NEAR, 1000.0);
+        let view_m = projection::view(to_v3(eye), to_v3(fwd), to_v3(up));
+        let frustum = Frustum::from_view_proj(proj * view_m);
+        let view = PointCloudView {
+            point_size: 1.0,
+            ..PointCloudView::default()
+        };
+        let mut out = VisibleChunks::default();
+        traverse(&b.nodes, &camera, &frustum, 720.0, &view, &mut out);
+        assert!(!out.chunks.is_empty(), "framed cloud must draw something");
+        assert_eq!(out.point_count, d.len() as u64);
+        assert!(out.nodes_visited > out.chunks.len() as u32);
+        let drawn: u64 = out.chunks.iter().map(|(_, n)| *n as u64).sum();
+        assert_eq!(drawn, out.point_count);
+    }
+
+    #[test]
+    fn point_budget_caps_the_drawn_points() {
+        let mut d = CloudData::new();
+        for x in 0..20 {
+            for y in 0..20 {
+                d.push_point([x as f64, y as f64, 0.0]);
+            }
+        }
+        let b = build(&d, d.bounds(), 16, None).unwrap();
+        let mut camera = Camera::default();
+        camera.frame_box(d.bounds().min, d.bounds().max);
+        let to_v3 = |v: [f64; 3]| glam::Vec3::new(v[0] as f32, v[1] as f32, v[2] as f32);
+        let proj = projection::perspective(camera.fov_y_rad as f32, 1.6, projection::NEAR, 1000.0);
+        let view_m = projection::view(
+            to_v3(camera.eye()),
+            to_v3(camera.forward()),
+            to_v3(camera.up()),
+        );
+        let frustum = Frustum::from_view_proj(proj * view_m);
+        let view = PointCloudView {
+            point_size: 1.0,
+            point_budget: 50,
+            ..PointCloudView::default()
+        };
+        let mut out = VisibleChunks::default();
+        traverse(&b.nodes, &camera, &frustum, 720.0, &view, &mut out);
+        assert!(
+            out.point_count <= 50,
+            "budget overshot: {}",
+            out.point_count
+        );
+    }
+}

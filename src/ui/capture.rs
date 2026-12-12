@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use crate::error::Error;
 use crate::project::Project;
 use crate::render::renderer::UploadedCloud;
-use crate::ui::viewport::{capture_snapshot, uploaded_cloud};
+use crate::ui::viewport::{BACKGROUND, capture_snapshot, uploaded_cloud};
 
 /// Longest side of a captured image, in pixels.
 pub const MAX_CAPTURE_SIDE: u32 = 4096;
@@ -28,16 +28,17 @@ pub fn clamp_size(width: f32, height: f32) -> [u32; 2] {
 /// Renders the current view of `project` at `size` and writes it to `path`.
 ///
 /// Returns the number of points that reached the image.
-pub fn save_viewport_png(
-    project: &Project,
-    size: [u32; 2],
-    path: &Path,
-) -> Result<u64, Error> {
+pub fn save_viewport_png(project: &Project, size: [u32; 2], path: &Path) -> Result<u64, Error> {
     let clouds: Vec<UploadedCloud> = project
         .scenes
         .iter()
         .filter(|scene| project.tree.is_visible(scene.cloud.id))
-        .map(|scene| uploaded_cloud(&scene.cloud, &project.color_spec(scene.cloud.id).unwrap_or_default()))
+        .map(|scene| {
+            uploaded_cloud(
+                &scene.cloud,
+                &project.color_spec(scene.cloud.id).unwrap_or_default(),
+            )
+        })
         .collect();
     if clouds.is_empty() {
         return Err(Error::Invalid("nothing visible to capture".to_string()));
@@ -50,6 +51,7 @@ pub fn save_viewport_png(
         height,
         &project.camera,
         &project.view,
+        BACKGROUND,
         project.vram_budget,
     )?;
     let buffer = image::RgbaImage::from_raw(width, height, rgba)
@@ -92,4 +94,45 @@ fn chrono_like_now() -> String {
 pub fn default_path(dir: Option<&Path>) -> PathBuf {
     dir.map(|d| d.join(default_name()))
         .unwrap_or_else(|| PathBuf::from(default_name()))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_name_is_a_stamped_png() {
+        let name = default_name();
+        assert!(name.starts_with("pointforge-"), "{name}");
+        assert!(name.ends_with(".png"), "{name}");
+        let stamp = name
+            .strip_prefix("pointforge-")
+            .and_then(|s| s.strip_suffix(".png"))
+            .expect("name has the documented shape");
+        // `YYYY-MM-DD_HHMMSS`
+        assert_eq!(stamp.len(), 17, "{stamp}");
+        assert_eq!(stamp.as_bytes()[4], b'-');
+        assert_eq!(stamp.as_bytes()[7], b'-');
+        assert_eq!(stamp.as_bytes()[10], b'_');
+        assert!(stamp.chars().filter(|c| c.is_ascii_digit()).count() >= 14);
+    }
+
+    #[test]
+    fn default_path_joins_or_falls_back() {
+        let dir = Path::new("captures");
+        let path = default_path(Some(dir));
+        assert_eq!(path.parent(), Some(dir));
+        assert_eq!(path.file_name().unwrap().to_string_lossy(), default_name());
+        // Without a directory the name is relative to the working directory.
+        assert_eq!(default_path(None).parent(), Some(Path::new("")));
+    }
+
+    #[test]
+    fn clamp_size_keeps_a_one_pixel_minimum_and_the_cap() {
+        assert_eq!(clamp_size(0.0, -12.0), [1, 1]);
+        assert_eq!(clamp_size(640.5, 480.9), [640, 480]);
+        assert_eq!(
+            clamp_size(100_000.0, MAX_CAPTURE_SIDE as f32 + 1.0),
+            [MAX_CAPTURE_SIDE, MAX_CAPTURE_SIDE]
+        );
+    }
 }

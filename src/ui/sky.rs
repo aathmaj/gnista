@@ -43,22 +43,10 @@ impl SkyPreset {
     /// `(top, bottom)` colours of the vertical gradient.
     pub fn gradient(self) -> (Color32, Color32) {
         match self {
-            SkyPreset::Studio => (
-                Color32::from_rgb(38, 41, 48),
-                Color32::from_rgb(18, 19, 22),
-            ),
-            SkyPreset::DeepBlue => (
-                Color32::from_rgb(16, 32, 60),
-                Color32::from_rgb(6, 9, 16),
-            ),
-            SkyPreset::Sunset => (
-                Color32::from_rgb(72, 42, 48),
-                Color32::from_rgb(20, 16, 24),
-            ),
-            SkyPreset::Forest => (
-                Color32::from_rgb(26, 44, 38),
-                Color32::from_rgb(10, 14, 13),
-            ),
+            SkyPreset::Studio => (Color32::from_rgb(38, 41, 48), Color32::from_rgb(18, 19, 22)),
+            SkyPreset::DeepBlue => (Color32::from_rgb(16, 32, 60), Color32::from_rgb(6, 9, 16)),
+            SkyPreset::Sunset => (Color32::from_rgb(72, 42, 48), Color32::from_rgb(20, 16, 24)),
+            SkyPreset::Forest => (Color32::from_rgb(26, 44, 38), Color32::from_rgb(10, 14, 13)),
             SkyPreset::Paper => (
                 Color32::from_rgb(236, 238, 242),
                 Color32::from_rgb(196, 200, 208),
@@ -96,4 +84,22 @@ pub fn show(ui: &Ui, rect: Rect, view: &ViewSettings) {
     mesh.add_triangle(base, base + 1, base + 2);
     mesh.add_triangle(base, base + 2, base + 3);
     ui.painter().add(egui::Shape::mesh(mesh));
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_preset_round_trips_through_its_name() {
+        for (label, value) in PRESETS {
+            assert_eq!(name(value), label);
+            assert_eq!(SkyPreset::from_u8(value) as u8, value);
+        }
+    }
+
+    #[test]
+    fn unknown_indices_fall_back_to_studio_grey() {
+        assert_eq!(name(200), PRESETS[0].0);
+        assert_eq!(SkyPreset::from_u8(200), SkyPreset::Studio);
+    }
 }

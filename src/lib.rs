@@ -26,6 +26,7 @@ pub mod job;
 pub mod octree;
 pub mod ops;
 pub mod project;
+pub mod recent;
 pub mod render;
 pub mod scene;
 pub mod scratch;

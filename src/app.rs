@@ -9,6 +9,7 @@ use egui::{RichText, Ui};
 use crate::cloud::{Cloud, DbTree, RenderColorSpec};
 use crate::job::{JobOutcome, Progress};
 use crate::project::{LogLevel, MeasureTool, Project};
+use crate::recent::RecentFiles;
 use crate::render::{Camera, NavigationMode, Projection};
 use crate::ui::viewport::{SelectMode, Viewport};
 
@@ -48,6 +49,24 @@ enum Pending {
     Export,
 }
 
+/// Every row of the Help ▸ Keyboard shortcuts window.
+const SHORTCUTS: &[(&str, &str)] = &[
+    ("Left drag", "Orbit camera"),
+    ("Middle drag / Alt + left drag", "Pan"),
+    ("Wheel", "Zoom at the cursor"),
+    ("W A S D", "Fly (Fly mode)"),
+    ("Q / E", "Down / up (Fly mode)"),
+    ("F", "Frame the selection or the whole scene"),
+    ("1 – 6", "Top / Front / Right / Bottom / Back / Left"),
+    ("Space", "Toggle lasso / box selection"),
+    ("Shift + drag", "Select points"),
+    ("Esc", "Cancel the current gesture or tool"),
+    ("Ctrl + Esc", "Cancel all running jobs"),
+    ("Ctrl + Z", "Undo"),
+    ("Ctrl + Y / Ctrl + Shift + Z", "Redo"),
+    ("F1", "Show or hide this list"),
+];
+
 /// The eframe application.
 pub struct PointForgeApp {
     pub project: Project,
@@ -58,6 +77,14 @@ pub struct PointForgeApp {
     fps: f32,
     /// Directory the next file dialog opens in.
     last_dir: Option<std::path::PathBuf>,
+    recent: RecentFiles,
+    show_shortcuts: bool,
+    /// Rotates the camera around the pivot while enabled.
+    turntable: bool,
+    /// Turntable speed in degrees per second.
+    turntable_speed: f32,
+    /// Three in-memory camera slots, saved from the View menu.
+    camera_presets: [Option<Camera>; 3],
 }
 
 impl Default for PointForgeApp {
@@ -76,6 +103,11 @@ impl PointForgeApp {
             last_frame: Instant::now(),
             fps: 0.0,
             last_dir: None,
+            recent: RecentFiles::load(),
+            show_shortcuts: false,
+            turntable: false,
+            turntable_speed: 18.0,
+            camera_presets: std::array::from_fn(|_| None),
         }
     }
 
@@ -89,6 +121,7 @@ impl PointForgeApp {
     /// Opens a file (called by `main` for files passed on the command line).
     pub fn open_path(&mut self, path: std::path::PathBuf) {
         self.last_dir = path.parent().map(|p| p.to_path_buf());
+        self.recent.record(&path);
         self.project.import(path);
     }
 
@@ -115,6 +148,13 @@ impl PointForgeApp {
 
         self.project.poll_jobs();
         self.shortcuts(ctx);
+        self.drag_and_drop(ctx);
+        if self.turntable {
+            let step = (self.turntable_speed.to_radians() as f64) * dt as f64;
+            self.project.camera.yaw =
+                (self.project.camera.yaw + step).rem_euclid(std::f64::consts::TAU);
+            ctx.request_repaint();
+        }
 
         let mut stats = self.viewport.stats.lock().map(|s| *s).unwrap_or_default();
         let vram_budget = self.project.vram_budget;
@@ -147,6 +187,7 @@ impl PointForgeApp {
         );
 
         self.notices(ctx);
+        self.shortcut_help(ctx);
         self.file_dialogs(ctx);
         self.mouse_over_viewport(ctx);
 
@@ -172,6 +213,7 @@ impl PointForgeApp {
                     plural(count, "cloud", "clouds"),
                     path.display()
                 ));
+                self.recent.record(&path);
                 self.last_dir = path.parent().map(|p| p.to_path_buf());
             }
             Err(err) => self.project.report("Screenshot failed", &err),
@@ -181,6 +223,179 @@ impl PointForgeApp {
     fn mouse_over_viewport(&mut self, ctx: &egui::Context) {
         if ctx.input(|i| i.pointer.any_down() || i.pointer.hover_pos().is_some()) {
             ctx.request_repaint();
+        }
+    }
+
+    /// Imports files dropped onto the window and paints the drop hint while
+    /// the OS reports a drag hovering the viewport.
+    fn drag_and_drop(&mut self, ctx: &egui::Context) {
+        let (dropped, hovered) =
+            ctx.input(|i| (i.raw.dropped_files.clone(), i.raw.hovered_files.clone()));
+        for file in dropped {
+            let path = file.path().to_path_buf();
+            self.open_path(path);
+        }
+        if hovered.is_empty() {
+            return;
+        }
+        let count = hovered.len();
+        let screen = ctx.content_rect();
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("pointforge-drop-hint"),
+        ));
+        painter.rect_filled(
+            screen.shrink(10.0),
+            8.0,
+            egui::Color32::from_black_alpha(170),
+        );
+        painter.rect_stroke(
+            screen.shrink(10.0),
+            8.0,
+            egui::Stroke::new(2.0, crate::ui::theme::ACCENT),
+            egui::StrokeKind::Inside,
+        );
+        painter.text(
+            screen.center(),
+            egui::Align2::CENTER_CENTER,
+            format!("Drop {} to import", plural(count as u64, "file", "files")),
+            egui::FontId::proportional(24.0),
+            egui::Color32::WHITE,
+        );
+        ctx.request_repaint();
+    }
+
+    /// Help ▸ Keyboard shortcuts, also toggled by F1.
+    fn shortcut_help(&mut self, ctx: &egui::Context) {
+        if !self.show_shortcuts {
+            return;
+        }
+        let mut open = self.show_shortcuts;
+        egui::Window::new("Keyboard shortcuts")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(460.0)
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new("Navigation, selection, measurement and editing")
+                        .small()
+                        .weak(),
+                );
+                ui.add_space(4.0);
+                egui::Grid::new("pointforge-shortcuts")
+                    .num_columns(2)
+                    .striped(true)
+                    .spacing([20.0, 4.0])
+                    .show(ui, |ui| {
+                        for (keys, action) in SHORTCUTS {
+                            ui.label(RichText::new(*keys).monospace());
+                            ui.label(*action);
+                            ui.end_row();
+                        }
+                    });
+            });
+        self.show_shortcuts = open;
+    }
+
+    /// File ▸ Open recent.
+    fn recent_menu(&mut self, ui: &mut Ui) {
+        let paths = self.recent.paths().to_vec();
+        if paths.is_empty() {
+            ui.label(RichText::new("No recent files").weak());
+            return;
+        }
+        for path in paths {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| path.display().to_string());
+            let response = ui
+                .button(RichText::new(name).small())
+                .on_hover_text(path.display().to_string());
+            if response.clicked() {
+                self.open_path(path);
+                ui.close();
+            }
+        }
+        ui.separator();
+        if ui.button("Clear recent files").clicked() {
+            self.recent.clear();
+            ui.close();
+        }
+    }
+
+    /// View ▸ display, projection, camera presets and turntable.
+    fn view_menu(&mut self, ui: &mut Ui) {
+        {
+            let view = &mut self.project.view;
+            ui.checkbox(&mut view.edl.enabled, "Eye-Dome Lighting");
+            ui.add(egui::Slider::new(&mut view.point_size, 1.0..=10.0).text("Point size"));
+            ui.add(egui::Slider::new(&mut view.sse_bias, 0.1..=4.0).text("LOD bias"));
+            ui.add(egui::Slider::new(&mut view.edl.strength, 0.0..=2.0).text("EDL strength"));
+            ui.add(egui::Slider::new(&mut view.edl.radius, 0.5..=8.0).text("EDL radius"));
+            ui.separator();
+            ui.checkbox(&mut view.sky.enabled, "Gradient background");
+            let mut preset = view.sky.preset;
+            egui::ComboBox::from_id_salt("sky-preset")
+                .selected_text(crate::ui::sky::name(preset))
+                .show_ui(ui, |ui| {
+                    for (name, value) in crate::ui::sky::PRESETS {
+                        ui.selectable_value(&mut preset, value, name);
+                    }
+                });
+            view.sky.preset = preset;
+            ui.checkbox(&mut view.show_gizmo, "Orientation gizmo and scale bar");
+        }
+        ui.add(egui::Slider::new(&mut self.turntable_speed, 2.0..=120.0).text("Turntable °/s"));
+        if ui.checkbox(&mut self.turntable, "Turntable").changed() && self.turntable {
+            ui.ctx().request_repaint();
+        }
+        ui.menu_button("Camera presets", |ui| {
+            for slot in 0..3 {
+                ui.horizontal(|ui| {
+                    if ui.button(format!("Save slot {}", slot + 1)).clicked() {
+                        self.camera_presets[slot] = Some(self.project.camera.clone());
+                        ui.close();
+                    }
+                    let saved = self.camera_presets[slot].is_some();
+                    if ui
+                        .add_enabled(saved, egui::Button::new(format!("Recall {}", slot + 1)))
+                        .clicked()
+                        && let Some(camera) = &self.camera_presets[slot]
+                    {
+                        self.project.camera = camera.clone();
+                        ui.close();
+                    }
+                });
+            }
+        });
+        ui.separator();
+        let mut budget = (self.project.vram_budget / (1_000_000 * 16)).clamp(5, 100);
+        if ui
+            .add(egui::Slider::new(&mut budget, 5..=100).text("VRAM budget (M pts)"))
+            .changed()
+        {
+            // `set_vram_budget` also syncs the per-frame point budget;
+            // re-read the settings afterwards.
+            self.project.set_vram_budget(budget * 1_000_000 * 16);
+        }
+        ui.separator();
+        let mut ortho = self.project.camera.projection == Projection::Orthographic;
+        if ui.checkbox(&mut ortho, "Orthographic projection").changed() {
+            self.project.camera.projection = if ortho {
+                Projection::Orthographic
+            } else {
+                Projection::Perspective
+            };
+        }
+        let mut fly = self.project.camera.mode == NavigationMode::FirstPerson;
+        if ui.checkbox(&mut fly, "Fly mode (WASD)").changed() {
+            self.project.camera.mode = if fly {
+                NavigationMode::FirstPerson
+            } else {
+                NavigationMode::Orbit
+            };
         }
     }
 
@@ -196,6 +411,7 @@ impl PointForgeApp {
                         self.pending = Pending::Import;
                         ui.close();
                     }
+                    ui.menu_button("Open recent", |ui| self.recent_menu(ui));
                     let has_clouds = !self.project.tree.ids().is_empty();
                     if ui
                         .add_enabled(has_clouds, egui::Button::new("Export…"))
@@ -265,52 +481,7 @@ impl PointForgeApp {
                         ui.close();
                     }
                 });
-                ui.menu_button("View", |ui| {
-                    let view = &mut self.project.view;
-                    ui.checkbox(&mut view.edl.enabled, "Eye-Dome Lighting");
-                    ui.add(egui::Slider::new(&mut view.point_size, 1.0..=10.0).text("Point size"));
-                    ui.add(egui::Slider::new(&mut view.sse_bias, 0.1..=4.0).text("LOD bias"));
-                    ui.add(egui::Slider::new(&mut view.edl.strength, 0.0..=2.0).text("EDL strength"));
-                    ui.add(egui::Slider::new(&mut view.edl.radius, 0.5..=8.0).text("EDL radius"));
-                    ui.separator();
-                    ui.checkbox(&mut view.sky.enabled, "Gradient background");
-                    let mut preset = view.sky.preset;
-                    egui::ComboBox::from_id_salt("sky-preset")
-                        .selected_text(crate::ui::sky::name(preset))
-                        .show_ui(ui, |ui| {
-                            for (name, value) in crate::ui::sky::PRESETS {
-                                ui.selectable_value(&mut preset, value, name);
-                            }
-                        });
-                    view.sky.preset = preset;
-                    ui.separator();
-                    let mut budget = (self.project.vram_budget / (1_000_000 * 16)).clamp(5, 100) as u64;
-                    if ui
-                        .add(egui::Slider::new(&mut budget, 5..=100).text("VRAM budget (M pts)"))
-                        .changed()
-                    {
-                        // `set_vram_budget` also syncs the per-frame point
-                        // budget; re-read the settings afterwards.
-                        self.project.set_vram_budget(budget * 1_000_000 * 16);
-                    }
-                    ui.separator();
-                    let mut ortho = self.project.camera.projection == Projection::Orthographic;
-                    if ui.checkbox(&mut ortho, "Orthographic projection").changed() {
-                        self.project.camera.projection = if ortho {
-                            Projection::Orthographic
-                        } else {
-                            Projection::Perspective
-                        };
-                    }
-                    let mut fly = self.project.camera.mode == NavigationMode::FirstPerson;
-                    if ui.checkbox(&mut fly, "Fly mode (WASD)").changed() {
-                        self.project.camera.mode = if fly {
-                            NavigationMode::FirstPerson
-                        } else {
-                            NavigationMode::Orbit
-                        };
-                    }
-                });
+                ui.menu_button("View", |ui| self.view_menu(ui));
                 ui.menu_button("Tools", |ui| {
                     for (label, tool) in [
                         ("Pick point", Some(MeasureTool::Point)),
@@ -332,6 +503,11 @@ impl PointForgeApp {
                         RichText::new(format!("{} {}", crate::APP_NAME, crate::APP_VERSION))
                             .strong(),
                     );
+                    ui.separator();
+                    if ui.button("Keyboard shortcuts… (F1)").clicked() {
+                        self.show_shortcuts = true;
+                        ui.close();
+                    }
                     ui.label(
                         RichText::new("Orbit: left drag · Pan: middle / Alt+drag · Zoom: wheel")
                             .small(),
@@ -703,7 +879,7 @@ impl PointForgeApp {
                         self.last_dir = first.parent().map(|p| p.to_path_buf());
                     }
                     for path in paths {
-                        self.project.import(path);
+                        self.open_path(path);
                     }
                 }
                 ctx.request_repaint();
@@ -734,6 +910,7 @@ impl PointForgeApp {
                             selected
                         }
                     };
+                    self.recent.record(&path);
                     self.project.export(&ids, path);
                 }
                 ctx.request_repaint();
@@ -774,6 +951,9 @@ impl PointForgeApp {
             if self.project.camera.mode == NavigationMode::FirstPerson {
                 self.fly_camera(ctx);
             }
+            if pressed(egui::Key::F1) {
+                self.show_shortcuts = !self.show_shortcuts;
+            }
             if pressed(egui::Key::F) {
                 self.project.zoom_to_selection();
             }
@@ -794,6 +974,7 @@ impl PointForgeApp {
             self.viewport.drag_start = None;
             self.viewport.measure_tool = None;
             self.project.measurements.pending.clear();
+            self.show_shortcuts = false;
             if ctx.input(|i| i.modifiers.command) {
                 self.project.cancel_jobs();
             }
