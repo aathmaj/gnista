@@ -17,6 +17,7 @@ use crate::job::{JobId, JobOutcome, JobState, TaskManager};
 use crate::octree::DEFAULT_VOXEL_POINTS;
 use crate::ops::history::{AddCloud, History};
 use crate::ops::measure::{Angle, Polyline, Segment};
+use crate::ops::slice::{SliceMode, SliceSweep};
 use crate::render::Camera;
 use crate::render::scene::{VRAM_BUDGET_DEFAULT, VRAM_BUDGET_MAX, VRAM_BUDGET_MIN, ViewSettings};
 use crate::scene::SceneCloud;
@@ -73,6 +74,10 @@ pub struct Project {
     pub import_options: ImportOptions,
     /// Random seed source for subsampling.
     pub seed: u64,
+    /// Multi-slice settings edited in the properties panel.
+    pub slice: SliceSweep,
+    /// Slice extraction a panel asked for; the app drains it into a job.
+    pub slice_request: Option<(u64, SliceMode)>,
     dirty: bool,
 }
 
@@ -100,6 +105,8 @@ impl Project {
             voxel_points: DEFAULT_VOXEL_POINTS,
             import_options: ImportOptions::default(),
             seed: 0x5eed,
+            slice: SliceSweep::default(),
+            slice_request: None,
             dirty: false,
         };
         project.view.point_budget = 50_000_000;
@@ -202,6 +209,28 @@ impl Project {
             "VRAM budget set to {} M points",
             clamped / (1_000_000 * 16)
         ));
+    }
+
+    /// Changes the display opacity of a cloud (`0.0..=1.0`).
+    ///
+    /// Purely visual: the geometry revision is left alone, so neither the
+    /// octree nor the GPU vertex buffers are rebuilt — only the blend pass the
+    /// cloud lands in changes.
+    pub fn set_opacity(&mut self, id: u64, opacity: f32) {
+        let value = opacity.clamp(0.0, 1.0);
+        let mut changed = false;
+        if let Some(cloud) = self.tree.cloud_mut(id)
+            && cloud.meta.opacity != value
+        {
+            cloud.meta.opacity = value;
+            changed = true;
+        }
+        if let Some(scene) = self.scene_mut(id) {
+            scene.cloud.meta.opacity = value;
+        }
+        if changed {
+            self.dirty = true;
+        }
     }
 
     /// Removes a cloud from the tree and from the resident set.

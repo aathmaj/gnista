@@ -19,6 +19,7 @@ use crate::job::{JobOutcome, Progress};
 use crate::ops::filters::{radius_outlier_filter, random_subsample, sor_filter, voxel_subsample};
 use crate::ops::region_grow::{RegionGrowOptions, region_grow};
 use crate::ops::registration::{Transform, icp};
+use crate::ops::slice::{SliceAxis, multi_slice, slice_cloud};
 
 /// Arguments of the headless mode.
 #[derive(Debug, Parser)]
@@ -69,6 +70,18 @@ pub struct Cli {
     /// Minimum cluster size in points; smaller clusters are dropped.
     #[arg(long, default_value_t = 50, value_name = "N")]
     pub min_points: usize,
+    /// Cross-section slices: writes one numbered file per slice.
+    #[arg(long, value_names = ["IN", "OUT"])]
+    pub slice: Option<Vec<PathBuf>>,
+    /// Axis a `--slice` sweep steps along.
+    #[arg(long, default_value = "z", value_name = "x|y|z")]
+    pub slice_axis: String,
+    /// Distance between slice planes of a `--slice` sweep, in world units.
+    #[arg(long, value_name = "SIZE")]
+    pub slice_step: Option<f64>,
+    /// Thickness of each `--slice` slab (defaults to the step, so slabs touch).
+    #[arg(long, value_name = "SIZE")]
+    pub slice_thickness: Option<f64>,
     /// Print information about a cloud instead of processing it.
     #[arg(long, value_name = "IN")]
     pub info: Option<PathBuf>,
@@ -126,6 +139,7 @@ impl Cli {
             && self.ror.is_none()
             && self.icp.is_none()
             && self.region_grow.is_none()
+            && self.slice.is_none()
             && self.info.is_none()
             && self.write.is_none()
             && self.screenshot.is_none()
@@ -167,6 +181,10 @@ impl Cli {
         if let Some(args) = &self.region_grow {
             let (input, output) = pair(args, "--region-grow")?;
             return self.segment(&input, &output);
+        }
+        if let Some(args) = &self.slice {
+            let (input, output) = pair(args, "--slice")?;
+            return self.slice_cloud(&input, &output);
         }
         bail!("no operation requested")
     }
@@ -346,6 +364,57 @@ impl Cli {
             result.cluster_count,
             result.sizes,
             cloud.len()
+        ))
+    }
+
+    /// Batch slicing: one numbered output file per slab along `--slice-axis`.
+    fn slice_cloud(&self, input: &Path, output: &Path) -> anyhow::Result<String> {
+        let axis = SliceAxis::parse(&self.slice_axis).ok_or_else(|| {
+            anyhow::anyhow!("unknown --slice-axis '{}'; pick x, y or z", self.slice_axis)
+        })?;
+        let step = self.slice_step.ok_or_else(|| {
+            anyhow::anyhow!("--slice needs --slice-step <SIZE> to space the slabs")
+        })?;
+        let thickness = self.slice_thickness.unwrap_or(step);
+        let cloud = self.load(input)?;
+        let progress = Progress::new(1);
+        let slabs = multi_slice(&cloud.data, axis, step, thickness, &progress)?;
+        if slabs.is_empty() {
+            bail!(
+                "no slab of {} units along {} hold any point",
+                thickness,
+                axis.name()
+            );
+        }
+        let children: Vec<Cloud> = slabs
+            .iter()
+            .enumerate()
+            .map(|(i, slab)| {
+                slice_cloud(
+                    &cloud,
+                    slab,
+                    format!(
+                        "slice {i:03} {:.3}..{:.3} {}",
+                        slab.min,
+                        slab.max,
+                        axis.name()
+                    ),
+                )
+            })
+            .collect();
+        crate::io::export_clouds(output, &children, &Progress::new(1))
+            .with_context(|| format!("writing {}", output.display()))?;
+        let files = if children.len() == 1 {
+            output.display().to_string()
+        } else {
+            format!("{}*", output.display())
+        };
+        Ok(format!(
+            "{} slices of {} points ({:.3} step, {:.3} thick) -> {files}",
+            children.len(),
+            cloud.len(),
+            step,
+            thickness
         ))
     }
 

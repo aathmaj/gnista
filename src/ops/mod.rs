@@ -13,3 +13,4 @@ pub mod normals;
 pub mod region_grow;
 pub mod registration;
 pub mod selection;
+pub mod slice;

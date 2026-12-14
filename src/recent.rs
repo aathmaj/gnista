@@ -103,7 +103,9 @@ pub fn render(paths: &[PathBuf]) -> String {
     out
 }
 
-fn store_path() -> Option<PathBuf> {
+/// Per-user configuration directory shared by every persisted file
+/// (`recent.txt`, `workspace.json`, ...).
+pub fn config_dir() -> Option<PathBuf> {
     let base = if cfg!(windows) {
         std::env::var_os("APPDATA").map(PathBuf::from)
     } else {
@@ -111,7 +113,11 @@ fn store_path() -> Option<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
     }?;
-    Some(base.join("gnista").join("recent.txt"))
+    Some(base.join("gnista"))
+}
+
+fn store_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("recent.txt"))
 }
 
 #[cfg(test)]

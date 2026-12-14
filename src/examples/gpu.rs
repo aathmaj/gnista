@@ -159,7 +159,8 @@ pub fn upload(cloud: &Cloud, spec: &RenderColorSpec) -> UploadedCloud {
         None,
     );
     let Some(index) = index else {
-        return UploadedCloud::from_parts(cloud.id, origin, Vec::new(), Vec::new());
+        return UploadedCloud::from_parts(cloud.id, origin, Vec::new(), Vec::new())
+            .with_opacity(cloud.meta.opacity);
     };
     let mut nodes = index.nodes;
     // Nodes carry world coordinates for culling; the renderer works in the
@@ -185,7 +186,7 @@ pub fn upload(cloud: &Cloud, spec: &RenderColorSpec) -> UploadedCloud {
             });
         }
     }
-    UploadedCloud::from_parts(cloud.id, origin, points, nodes)
+    UploadedCloud::from_parts(cloud.id, origin, points, nodes).with_opacity(cloud.meta.opacity)
 }
 /// Renders `clouds` offscreen and returns the read-back frame.
 pub fn render(
@@ -323,5 +324,87 @@ mod tests {
                 "rendered extent {glo:?}..{ghi:?} does not match projection {lo:?}..{hi:?}"
             );
         }
+    }
+
+    /// A translucent cloud is blended over the opaque one instead of replacing
+    /// it: the blended frame keeps the opaque coverage and its pixels move
+    /// towards the translucent colour.
+    #[test]
+    fn translucent_clouds_blend_over_opaque_geometry() {
+        let clouds = SampleKind::Terrain.build(11);
+        let specs = [SampleKind::Terrain.color_spec()];
+        let opts = RenderOptions {
+            width: 240,
+            height: 160,
+            ..Default::default()
+        };
+        let opaque = upload(&clouds[0], &specs[0]);
+        let mut translucent = upload(&clouds[0], &RenderColorSpec::Uniform([255, 60, 60]));
+        translucent.opacity = 0.5;
+        let camera = frame_camera(&clouds, &opts);
+        let budget = (opaque.len() as u64 * VERTEX_BYTES as u64).max(1 << 20) * 2;
+        let render = |clouds: &[UploadedCloud]| {
+            let context = match crate::render::device::shared() {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("skipping translucent render: {e}");
+                    return None;
+                }
+            };
+            let rgba = crate::ui::viewport::capture_snapshot_on(
+                &context.device,
+                &context.queue,
+                clouds,
+                opts.width,
+                opts.height,
+                &camera,
+                &opts.view,
+                opts.background,
+                budget,
+            )
+            .ok()?;
+            Some(Snapshot {
+                width: opts.width,
+                height: opts.height,
+                rgba,
+                points_drawn: 0,
+                chunks_drawn: 0,
+                adapter: String::new(),
+            })
+        };
+        let Some(only_opaque) = render(std::slice::from_ref(&opaque)) else {
+            return;
+        };
+        let Some(blended) = render(&[opaque, translucent]) else {
+            return;
+        };
+        let opaque_coverage = only_opaque.coverage(opts.background);
+        let blended_coverage = blended.coverage(opts.background);
+        assert!(opaque_coverage > 0.05, "opaque cloud is blank");
+        assert!(
+            blended_coverage > 0.05,
+            "blended frame is blank (coverage {blended_coverage})"
+        );
+        // Blending must not erase what the opaque pass drew.
+        assert!(
+            blended_coverage >= opaque_coverage * 0.9,
+            "translucent pass hid the opaque cloud: {opaque_coverage} -> {blended_coverage}"
+        );
+        // The red translucent cloud pushes pixels away from the opaque colours.
+        let (opaque_px, _) = only_opaque.rgba.as_chunks::<4>();
+        let (blended_px, _) = blended.rgba.as_chunks::<4>();
+        let changed = opaque_px
+            .iter()
+            .zip(blended_px)
+            .filter(|(a, b)| a[0].abs_diff(b[0]) + a[1].abs_diff(b[1]) + a[2].abs_diff(b[2]) > 12)
+            .count();
+        assert!(
+            changed > 0,
+            "the 0.5 opacity cloud did not blend into any pixel"
+        );
+        assert!(
+            changed < only_opaque.rgba.len() / 4,
+            "every pixel changed; the translucent pass overwrote the frame"
+        );
     }
 }

@@ -67,6 +67,10 @@ threads; the viewport shows a sparse preview immediately.
   Indoor Architecture, Dense Vegetation, High-Density Fine) plus manual
   strength/radius sliders, round anti-aliased point sprites, adjustable point
   size, perspective and orthographic cameras.
+- Per-cloud opacity (0–100 % slider in Properties). Opaque clouds are drawn
+  first with depth writes and EDL; translucent clouds follow in a
+  depth-tested, alpha-blended second pass that leaves depth untouched, so
+  overlays and as-built comparisons blend deterministically without OIT.
 - Colour by RGB, elevation, intensity, ASPRS classification (editable palette
   and visibility), return number, normals, or any computed scalar field, with
   Viridis / Turbo / Jet / Inferno / Magma / Plasma / Cividis / Greyscale ramps
@@ -74,6 +78,17 @@ threads; the viewport shows a sparse preview immediately.
 - Interactive six-plane cross-section box (per-axis min/max sliders and face
   toggles in the Properties panel), axis orientation gizmo, scale bar and
   north arrow in the viewport.
+- **Extract slice**: pull the clipped slab out into a new child cloud, or
+  sweep the clip box along X/Y/Z with a step and thickness to produce one
+  cloud per slab — undoable, and available headlessly with `--slice`.
+- **Sequence playback**: step or auto-play through the visible clouds of a
+  folder (or the current selection) as animation frames, with prev/next,
+  loop and 1–30 FPS. Playback only toggles visibility — undo history is not
+  touched.
+- **Persistent workspace**: the dock layout, pane visibility and sequence-bar
+  toggle are saved to `workspace.ron` in the user config directory and
+  restored on start; a mismatched or corrupt file falls back to the default
+  layout. View ▸ *Reset workspace layout* restores it on demand.
 - Turntable animation, `1`–`6` standard views, and a `F1` shortcut cheatsheet.
 
 **Editing & processing** (all asynchronous, with progress and cancellation)
@@ -90,6 +105,8 @@ threads; the viewport shows a sparse preview immediately.
   agree within an angle threshold and the local surface variation stays under
   a curvature threshold. Results land in a `Region` scalar field or are split
   into child clouds, and are undoable.
+- Slice extraction: clip-box slab → new cloud, or a batch sweep along one axis
+  with a configurable step and slab thickness.
 - Registration: 3+ point-pair picking, colour-pair seeding, and ICP refinement
   with RMS report and the resulting 4×4 matrix.
 - Cloud-to-cloud (C2C) nearest-neighbour distances, split/filter by scalar
@@ -110,6 +127,7 @@ gnista --ror in.las out.las --radius 0.5 --k 4
 gnista --icp scan-a.las scan-b.las merged.laz --iterations 50
 gnista --region-grow in.laz regions.laz --angle 15 --min-points 50
 gnista --region-grow vegetation.e57 veg.laz --angle 25 --curvature 0.3
+gnista --slice import.laz slice.laz --slice-axis z --slice-step 0.5 --slice-thickness 0.4
 gnista --info in.copc.laz
 ```
 
@@ -143,6 +161,10 @@ gnista --demo terrain --screenshot docs/terrain.png --size 1280x720 --distance 0
 | `--angle <deg>` | Region-growing normal deviation threshold (default `15`) |
 | `--curvature <c>` | Region-growing surface-variation threshold (default `0.05`) |
 | `--min-points <n>` | Drop region-growing clusters smaller than `n` points (default `50`) |
+| `--slice <in> <out>` | Batch slice a file, writing one numbered output per slab (`<out>_slice_000_…`, `_001_…`) |
+| `--slice-axis <x\|y\|z>` | Axis the sweep steps along (default `z`) |
+| `--slice-step <size>` | Distance between slab planes in world units (required by `--slice`) |
+| `--slice-thickness <size>` | Slab thickness (defaults to the step, so slabs touch) |
 | `--voxel <size>` | Voxel size for `--subsample` |
 
 `examples/data/` ships reference scans used by the tests and screenshots:
@@ -194,7 +216,10 @@ COPC support is behind the default `copc` feature; build with
 | Recent files | *File ▸ Recent* |
 | Turntable animation | View ▸ Turntable |
 | EDL preset | View tab ▸ *EDL preset* dropdown |
+| Cloud opacity | Properties ▸ *Display* ▸ *Opacity* slider |
 | Region growing | Process ▸ *Region growing* |
+| Extract slice | Properties ▸ *Cross-section clip box* ▸ *Extract clipped slab* |
+| Sequence bar / layout | View ▸ *Sequence bar*, View ▸ *Workspace panes*, View ▸ *Reset workspace layout* |
 | Cancel background jobs / clear tools | `Esc` (`Ctrl+Esc` cancels jobs) |
 
 Drag a file onto the window (or *File ▸ Import* or *File ▸ Recent*) to open
@@ -215,10 +240,11 @@ src/
   octree/           out-of-core octree build, storage, queries
   render/           RTE camera, projections, frustum, SSR traversal, wgpu
                     pipelines, the EDL post-process and its presets
-  ops/              filters, normals/RANSAC, region growing, registration,
-                    distance, selection, measurement, undo/redo history
+  ops/              filters, normals/RANSAC, region growing, slice extraction,
+                    registration, distance, selection, measurement, undo/redo
   job/              background task manager with progress + cancellation
-  ui/               scene tree, viewport, properties, console, status bar
+  ui/               scene tree, viewport, properties, console, status bar,
+                    sequence playback, persisted dock layout
   cli.rs            headless subcommands
 tests/              integration tests for octree, formats and operations
 ```
@@ -235,7 +261,10 @@ cargo clippy --all-targets
 
 The suite covers octree construction/traversal and query correctness against
 brute force, every filter and registration routine, region-growing
-segmentation of synthetic surfaces, measurement maths,
+segmentation of synthetic surfaces, slice extraction and multi-slice sweeps,
+workspace-layout serialization and corrupt-file fallback, sequence playback,
+per-cloud opacity blending (a headless `wgpu` render of two overlapping clouds
+is read back and checked for blended pixels), measurement maths,
 undo/redo, and round-trips through LAS, LAZ, COPC, PLY, E57 and CSV that go
 through the same import/export dispatch the GUI and CLI use. Colours,
 intensities, classifications and return numbers are checked point by point,

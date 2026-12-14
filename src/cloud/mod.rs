@@ -11,7 +11,7 @@ mod tree;
 
 pub use bounds::Aabb;
 pub use classification::{ClassTable, ClassificationClass};
-pub use cloud::{Cloud, CloudMeta, CloudSource};
+pub use cloud::{Cloud, CloudMeta, CloudSource, default_opacity};
 pub use color_spec::{ColorVariant, RenderColorSpec, ScalarAttribute, ScalarField};
 pub use colormap::ColorMap;
 pub use data::{CloudData, Rgb};

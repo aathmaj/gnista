@@ -3,6 +3,7 @@
 use egui::{RichText, Ui};
 
 use crate::cloud::{ColorMap, RenderColorSpec, ScalarAttribute};
+use crate::ops::slice::SliceMode;
 use crate::project::Project;
 
 /// Right-hand inspector for the primary cloud.
@@ -49,6 +50,17 @@ pub fn show(ui: &mut Ui, project: &mut Project) {
     ui.separator();
     ui.label(RichText::new("Colour").strong());
     colour_editor(ui, project, id, &spec);
+
+    ui.separator();
+    ui.label(RichText::new("Display").strong());
+    let mut opacity = cloud.meta.opacity;
+    if ui
+        .add(egui::Slider::new(&mut opacity, 0.0..=1.0).text("opacity"))
+        .on_hover_text("Below 1.0 the cloud is blended over the scene")
+        .changed()
+    {
+        project.set_opacity(id, opacity);
+    }
 
     ui.separator();
     ui.label(RichText::new("Cross-section").strong());
@@ -168,6 +180,44 @@ fn clip_editor(ui: &mut Ui, project: &mut Project, cloud: &crate::cloud::Cloud) 
         if clip.max[axis] < clip.min[axis] {
             std::mem::swap(&mut clip.min[axis], &mut clip.max[axis]);
         }
+    }
+    ui.separator();
+    ui.label(RichText::new("Extract slice").strong());
+    if ui
+        .button("Extract clipped slab")
+        .on_hover_text("Copy the points inside the clip box into a new cloud")
+        .clicked()
+    {
+        project.slice_request = Some((cloud.id, SliceMode::Clip));
+    }
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt("slice-axis")
+            .selected_text(project.slice.axis.name())
+            .show_ui(ui, |ui| {
+                for axis in crate::ops::slice::SliceAxis::ALL {
+                    ui.selectable_value(&mut project.slice.axis, axis, axis.name());
+                }
+            });
+        let step = (size[project.slice.axis.index()] * 0.1).max(1e-3);
+        ui.add(
+            egui::DragValue::new(&mut project.slice.step)
+                .speed(step * 0.01)
+                .range(1e-6..=size[project.slice.axis.index()].max(1e-6))
+                .prefix("step "),
+        );
+        ui.add(
+            egui::DragValue::new(&mut project.slice.thickness)
+                .speed(step * 0.01)
+                .range(1e-6..=size[project.slice.axis.index()].max(1e-6))
+                .prefix("thick "),
+        );
+    });
+    if ui
+        .button(format!("Slice all along {}", project.slice.axis.name()))
+        .on_hover_text("Sweep the whole cloud and add one cloud per slab")
+        .clicked()
+    {
+        project.slice_request = Some((cloud.id, SliceMode::Sweep));
     }
 }
 

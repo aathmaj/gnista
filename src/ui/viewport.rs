@@ -20,6 +20,7 @@ use egui::{Color32, Pos2, Rect, Response, Sense, Stroke, Ui};
 use egui_dock::{DockArea, DockState, NodeIndex, Style as DockStyle, TabViewer};
 use egui_wgpu::{CallbackResources, CallbackTrait, RenderState, ScreenDescriptor};
 use epaint::PaintCallbackInfo;
+use serde::{Deserialize, Serialize};
 
 use crate::cloud::{Cloud, ColorMap, ColoringData, RenderColorSpec};
 use crate::octree::node::FlatNode;
@@ -48,12 +49,13 @@ impl PackedCloud {
             && self.positions.len() == cloud.data.len()
     }
 
-    pub fn to_snapshot(&self, id: u64) -> CloudSnapshot {
+    pub fn to_snapshot(&self, id: u64, opacity: f32) -> CloudSnapshot {
         CloudSnapshot {
             id,
             origin: self.origin,
             positions: Arc::clone(&self.positions),
             colors: Arc::clone(&self.colors),
+            opacity,
         }
     }
 }
@@ -67,6 +69,8 @@ pub struct CloudSnapshot {
     /// precision a `f32` world coordinate would lose at UTM scale).
     pub positions: Arc<Vec<[f32; 3]>>,
     pub colors: Arc<Vec<[u8; 4]>>,
+    /// Display opacity in `0.0..=1.0`, forwarded to the renderer.
+    pub opacity: f32,
 }
 
 /// Everything the render thread needs for one frame.
@@ -186,6 +190,7 @@ pub fn uploaded_cloud(cloud: &Cloud, spec: &RenderColorSpec) -> UploadedCloud {
         });
     }
     UploadedCloud::from_parts(cloud.id, packed.origin, data, Vec::new())
+        .with_opacity(cloud.meta.opacity)
 }
 
 /// Wraps a snapshot in the concrete upload type the renderer works with.
@@ -198,7 +203,7 @@ fn uploaded_snapshot(cloud: &CloudSnapshot) -> UploadedCloud {
             color: cloud.colors[i],
         });
     }
-    UploadedCloud::from_parts(cloud.id, cloud.origin, data, Vec::new())
+    UploadedCloud::from_parts(cloud.id, cloud.origin, data, Vec::new()).with_opacity(cloud.opacity)
 }
 
 /// Paint callback handed to egui.
@@ -450,7 +455,7 @@ pub fn snapshot(
                 packed
             }
         };
-        clouds.push(packed.to_snapshot(id));
+        clouds.push(packed.to_snapshot(id, scene.cloud.meta.opacity));
     }
     cache.retain(|(id, _)| live.contains(id));
     ViewSnapshot {
@@ -656,7 +661,7 @@ pub enum SelectMode {
 }
 
 /// Every dockable pane of the workstation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Tab {
     /// The 3D view: the central pane of the workstation.
     View,
@@ -675,6 +680,17 @@ pub enum Tab {
 }
 
 impl Tab {
+    /// Every pane, in menu order.
+    pub const ALL: [Tab; 7] = [
+        Tab::View,
+        Tab::SceneTree,
+        Tab::Properties,
+        Tab::Console,
+        Tab::Measurements,
+        Tab::Profile,
+        Tab::Histogram,
+    ];
+
     pub fn title(&self) -> &'static str {
         match self {
             Tab::View => "3D View",

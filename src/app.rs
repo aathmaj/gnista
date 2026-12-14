@@ -12,6 +12,7 @@ use crate::ops::region_grow::{self, RegionGrowOptions};
 use crate::project::{LogLevel, MeasureTool, Project};
 use crate::recent::RecentFiles;
 use crate::render::{Camera, NavigationMode, Projection};
+use crate::ui::sequence::Sequence;
 use crate::ui::viewport::{SelectMode, Viewport};
 
 /// Title-cases a sample name for the menus (`two-scans` -> `Two scans`).
@@ -91,6 +92,10 @@ pub struct GnistaApp {
     /// Cloud whose `Region` field should drive the colouring once its job
     /// finished.
     pending_field: Option<u64>,
+    /// Frame-by-frame playback of sibling clouds.
+    sequence: Sequence,
+    /// Last layout that was written to disk, so a drag saves only once.
+    saved_layout: Option<String>,
 }
 
 impl Default for GnistaApp {
@@ -101,9 +106,14 @@ impl Default for GnistaApp {
 
 impl GnistaApp {
     pub fn new() -> Self {
+        let mut viewport = Viewport::default();
+        if let Some(dock) = crate::ui::workspace::load() {
+            viewport.dock = crate::ui::viewport::DockHost::new(dock);
+        }
+        let saved_layout = crate::ui::workspace::encode(&viewport.dock.dock);
         Self {
             project: Project::new(),
-            viewport: Viewport::default(),
+            viewport,
             pending: Pending::None,
             export_name: "cloud.laz".to_string(),
             last_frame: Instant::now(),
@@ -116,6 +126,8 @@ impl GnistaApp {
             camera_presets: std::array::from_fn(|_| None),
             region: RegionGrowOptions::default(),
             pending_field: None,
+            sequence: Sequence::default(),
+            saved_layout,
         }
     }
 
@@ -158,6 +170,13 @@ impl GnistaApp {
         self.show_pending_field();
         self.shortcuts(ctx);
         self.drag_and_drop(ctx);
+        self.sequence.tick(&mut self.project, dt);
+        if self.sequence.playing {
+            ctx.request_repaint();
+        }
+        if let Some((id, mode)) = self.project.slice_request.take() {
+            self.spawn_slice(id, mode);
+        }
         if self.turntable {
             let step = (self.turntable_speed.to_radians() as f64) * dt as f64;
             self.project.camera.yaw =
@@ -187,6 +206,12 @@ impl GnistaApp {
                 self.project.tasks.cancel(id);
             }
         });
+        if self.sequence.show || self.sequence.is_active() {
+            egui::Panel::bottom("sequence").show(ui, |ui| {
+                self.sequence.ui(ui, &mut self.project);
+            });
+        }
+        self.save_layout_if_changed(ctx);
 
         self.viewport.ui(
             ui,
@@ -233,6 +258,33 @@ impl GnistaApp {
         if ctx.input(|i| i.pointer.any_down() || i.pointer.hover_pos().is_some()) {
             ctx.request_repaint();
         }
+    }
+
+    /// Writes the layout whenever a drag or a pane toggle changed it.
+    ///
+    /// Serialising is only attempted after a pointer release, so dragging
+    /// panes around costs one comparison per drag instead of one per frame.
+    fn save_layout_if_changed(&mut self, ctx: &egui::Context) {
+        if !ctx.input(|i| i.pointer.any_released()) {
+            return;
+        }
+        let Some(text) = crate::ui::workspace::encode(&self.viewport.dock.dock) else {
+            return;
+        };
+        if self.saved_layout.as_deref() == Some(text.as_str()) {
+            return;
+        }
+        crate::ui::workspace::save(&self.viewport.dock.dock);
+        self.saved_layout = Some(text);
+    }
+
+    /// Forgets the saved layout and rebuilds the built-in one.
+    fn reset_layout(&mut self) {
+        crate::ui::workspace::clear();
+        let host = crate::ui::viewport::DockHost::default();
+        self.saved_layout = crate::ui::workspace::encode(&host.dock);
+        self.viewport.dock = host;
+        self.project.log_info("Workspace layout reset");
     }
 
     /// Imports files dropped onto the window and paints the drop hint while
@@ -401,6 +453,35 @@ impl GnistaApp {
             // `set_vram_budget` also syncs the per-frame point budget;
             // re-read the settings afterwards.
             self.project.set_vram_budget(budget * 1_000_000 * 16);
+        }
+        ui.separator();
+        ui.checkbox(&mut self.sequence.show, "Sequence bar");
+        ui.menu_button("Workspace panes", |ui| {
+            let mut dock = self.viewport.dock.dock.clone();
+            let mut changed = false;
+            for tab in crate::ui::viewport::Tab::ALL {
+                let mut open = dock.find_tab(&tab).is_some();
+                let label = tab.title();
+                let response = ui.add_enabled(
+                    tab != crate::ui::viewport::Tab::View,
+                    egui::Checkbox::new(&mut open, label),
+                );
+                if response.changed() {
+                    crate::ui::workspace::set_pane(&mut dock, tab, open);
+                    changed = true;
+                }
+            }
+            if changed {
+                self.viewport.dock.dock = dock;
+            }
+        });
+        if ui
+            .button("Reset workspace layout")
+            .on_hover_text("Forget the saved panes and rebuild the default dock")
+            .clicked()
+        {
+            self.reset_layout();
+            ui.close();
         }
         ui.separator();
         let mut ortho = self.project.camera.projection == Projection::Orthographic;
@@ -902,6 +983,76 @@ impl GnistaApp {
         if !split {
             self.pending_field = Some(id);
         }
+    }
+
+    /// Turns a slice request from the properties panel into a background job.
+    ///
+    /// `SliceMode::Clip` copies the clipped slab into one new cloud;
+    /// `SliceMode::Sweep` adds one cloud per slab along the chosen axis.
+    fn spawn_slice(&mut self, id: u64, mode: crate::ops::slice::SliceMode) {
+        let Some(cloud) = self.project.tree.cloud(id).cloned() else {
+            return;
+        };
+        let sweep = self.project.slice;
+        let slice_box = match mode {
+            crate::ops::slice::SliceMode::Clip => {
+                match crate::ops::slice::SliceBox::from_clip(&self.project.view.clip, &cloud.bounds)
+                {
+                    Some(slice) => Some(slice),
+                    None => {
+                        self.project
+                            .log_warning("Enable the clip box first: there is no slab to extract");
+                        return;
+                    }
+                }
+            }
+            crate::ops::slice::SliceMode::Sweep => None,
+        };
+        let title = match mode {
+            crate::ops::slice::SliceMode::Clip => "Extract slice",
+            crate::ops::slice::SliceMode::Sweep => "Slice sweep",
+        };
+        self.project.tasks.spawn(title, move |progress| {
+            progress.set_stage("slicing");
+            match slice_box {
+                Some(slice) => {
+                    let indices = crate::ops::slice::extract_slice(&cloud.data, &slice, progress)?;
+                    if indices.is_empty() {
+                        return Err(crate::error::Error::invalid("the clip box holds no points"));
+                    }
+                    let name = format!("{} [slice]", cloud.meta.name);
+                    Ok(JobOutcome::Cloud(Box::new(
+                        crate::ops::slice::cloud_from_indices(&cloud, name, &indices),
+                    )))
+                }
+                None => {
+                    let slabs = crate::ops::slice::multi_slice(
+                        &cloud.data,
+                        sweep.axis,
+                        sweep.step,
+                        sweep.thickness,
+                        progress,
+                    )?;
+                    if slabs.is_empty() {
+                        return Err(crate::error::Error::invalid(
+                            "the sweep produced no non-empty slab",
+                        ));
+                    }
+                    progress.set_total(slabs.len() as u64);
+                    let mut out = Vec::with_capacity(slabs.len());
+                    for (i, slab) in slabs.iter().enumerate() {
+                        progress.check()?;
+                        out.push(crate::ops::slice::slice_cloud(
+                            &cloud,
+                            slab,
+                            format!("{} [slice {i:03}]", cloud.meta.name),
+                        ));
+                        progress.advance(1);
+                    }
+                    Ok(JobOutcome::Clouds(out))
+                }
+            }
+        });
     }
 
     /// Colours a cloud by the scalar field its background job just produced.

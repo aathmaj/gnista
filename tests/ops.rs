@@ -15,6 +15,7 @@ use gnista::ops::normals::{NormalOptions, estimate_normals, ransac_planes};
 use gnista::ops::region_grow::{self, RegionGrowOptions, region_grow};
 use gnista::ops::registration::{Transform, icp};
 use gnista::ops::selection;
+use gnista::ops::slice::{SliceAxis, SliceBox, extract_slice, multi_slice, slice_cloud};
 
 fn progress() -> std::sync::Arc<Progress> {
     Progress::new(100)
@@ -356,4 +357,47 @@ fn region_growing_drops_clusters_below_min_points() {
 fn region_growing_rejects_empty_clouds() {
     let opts = RegionGrowOptions::default();
     assert!(region_grow(&CloudData::new(), &opts, &progress()).is_err());
+}
+
+#[test]
+fn slice_extraction_keeps_only_the_clipped_slab() {
+    // A 20 x 20 floor slab in the XY plane with heights spelling out the
+    // column index, so a Z band is easy to predict.
+    let data = lattice(20, |x, y| [x, y, (x + 10.0) * 0.5]);
+    let slice = SliceBox::new([-10.0, -10.0, 2.0], [10.0, 10.0, 3.0]);
+    let keep = extract_slice(&data, &slice, &progress()).expect("slice");
+
+    assert!(!keep.is_empty());
+    for &i in &keep {
+        let p = data.point(i as usize);
+        assert!(slice.contains(&p), "{p:?} escaped the clip box");
+        assert!(p[2] >= 2.0 && p[2] <= 3.0);
+    }
+    assert!(keep.len() < data.len(), "the clip box kept everything");
+}
+
+#[test]
+fn multi_slice_covers_every_point_once_and_names_each_slab() {
+    let data = lattice(12, |x, y| [x, y, y]);
+    let slabs = multi_slice(&data, SliceAxis::Y, 5.0, 5.0, &progress()).expect("slices");
+
+    assert!(slabs.len() >= 4, "slabs: {}", slabs.len());
+    let total: usize = slabs.iter().map(|s| s.indices.len()).sum();
+    assert_eq!(total, data.len(), "every point belongs to exactly one slab");
+    for slab in &slabs {
+        assert!(!slab.is_empty());
+        assert!(slab.max > slab.min);
+        let parent = Cloud::new_in_memory(1, "floor", data.clone());
+        let child = slice_cloud(&parent, slab, format!("band {:.1}", slab.min));
+        assert_eq!(child.len(), slab.indices.len());
+        assert!(child.scalar_fields.is_empty());
+    }
+}
+
+#[test]
+fn multi_slice_rejects_bad_parameters() {
+    let data = lattice(8, |x, y| [x, y, 0.0]);
+    assert!(multi_slice(&data, SliceAxis::X, 0.0, 1.0, &progress()).is_err());
+    assert!(multi_slice(&data, SliceAxis::X, 1.0, -1.0, &progress()).is_err());
+    assert!(multi_slice(&data, SliceAxis::X, 1e-6, 1.0, &progress()).is_err());
 }

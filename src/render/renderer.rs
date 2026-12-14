@@ -31,6 +31,9 @@ pub const VERTEX_BYTES: usize = 16;
 /// Depth format of the EDL first pass.
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
+/// Clouds at or above this opacity stay in the depth-writing opaque pass.
+pub const OPAQUE_CUTOFF: f32 = 0.999;
+
 /// One point as uploaded to the GPU.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
@@ -46,8 +49,19 @@ pub struct CloudUniforms {
     /// Cloud origin, split so the RTE subtraction stays exact in `f32`.
     pub origin_hi: [f32; 4],
     pub origin_lo: [f32; 4],
-    /// `x = point size (px)`, `y = brightness`, `z/w` reserved.
+    /// `x = point size (px)`, `y = opacity`, `z = translucent flag`,
+    /// `w` reserved.
     pub params: [f32; 4],
+}
+
+/// One entry of the per-frame draw list: which cloud, in which uniform slot,
+/// and whether it belongs to the opaque pass.
+#[derive(Clone, Copy, Debug)]
+pub struct CloudDraw {
+    pub id: u64,
+    /// Dynamic offset into the cloud uniform buffer.
+    pub offset: u32,
+    pub opaque: bool,
 }
 
 /// Per-frame uniform block shared by both EDL passes.
@@ -70,6 +84,9 @@ pub struct UploadedCloud {
     pub origin: [f64; 3],
     pub data: Vec<GpuPoint>,
     pub nodes: Vec<FlatNode>,
+    /// Display opacity in `0.0..=1.0`. `1.0` keeps the cloud in the opaque
+    /// pass, anything less moves it to the alpha-blended pass.
+    pub opacity: f32,
 }
 
 impl UploadedCloud {
@@ -84,7 +101,19 @@ impl UploadedCloud {
             origin,
             data,
             nodes,
+            opacity: 1.0,
         }
+    }
+
+    /// Same cloud, drawn with `opacity` (`0.0..=1.0`, clamped).
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity.clamp(0.0, 1.0);
+        self
+    }
+
+    /// `true` when the cloud takes part in the translucent pass.
+    pub fn is_translucent(&self) -> bool {
+        self.opacity < OPAQUE_CUTOFF
     }
 
     pub fn len(&self) -> usize {
@@ -388,8 +417,18 @@ pub struct PointRenderer {
     depth_pipeline: wgpu::RenderPipeline,
     frame_uniforms: wgpu::Buffer,
     frame_bind_group: wgpu::BindGroup,
+    /// Cloud uniforms as an array of fixed-size slots, addressed per draw with
+    /// a dynamic offset. A single slot would let the last `write_buffer` of the
+    /// frame win for every cloud, because uniform writes are staged before the
+    /// command buffer runs.
     cloud_uniforms: wgpu::Buffer,
     cloud_bind_group: wgpu::BindGroup,
+    cloud_slots: usize,
+    cloud_slot_size: u64,
+    cloud_layout: wgpu::BindGroupLayout,
+    /// Draw list of the frame being drawn, opaque first, then translucent back
+    /// to front.
+    draws: Vec<CloudDraw>,
     depth_layout: wgpu::BindGroupLayout,
     depth_bind_group: wgpu::BindGroup,
     /// EDL depth target, sampled by the shaded pass.
@@ -438,14 +477,25 @@ impl PointRenderer {
             })
         };
         let frame_uniforms = uniform("gnista-frame", std::mem::size_of::<FrameUniforms>() as u64);
-        let cloud_uniforms = uniform("gnista-cloud", std::mem::size_of::<CloudUniforms>() as u64);
+        let cloud_slot_size = cloud_slot_size(device);
+        // Start with room for a handful of clouds; `prepare_frame` grows the
+        // array when a scene needs more slots.
+        let cloud_slots = 8usize;
+        let cloud_uniforms = uniform("gnista-cloud", cloud_slot_size * cloud_slots as u64);
         let frame_layout = uniform_layout(
             device,
             "gnista-frame-layout",
             wgpu::ShaderStages::VERTEX_FRAGMENT,
+            false,
         );
-        let cloud_layout =
-            uniform_layout(device, "gnista-cloud-layout", wgpu::ShaderStages::VERTEX);
+        let cloud_layout = uniform_layout(
+            device,
+            "gnista-cloud-layout",
+            // The fragment reads `params.y/z` for opacity and the manual
+            // translucent depth test.
+            wgpu::ShaderStages::VERTEX_FRAGMENT,
+            true,
+        );
         let depth_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("gnista-depth-layout"),
             entries: &[
@@ -475,14 +525,8 @@ impl PointRenderer {
                 resource: frame_uniforms.as_entire_binding(),
             }],
         });
-        let cloud_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("gnista-cloud-bind"),
-            layout: &cloud_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: cloud_uniforms.as_entire_binding(),
-            }],
-        });
+        let cloud_bind_group =
+            create_cloud_bind_group(device, &cloud_layout, &cloud_uniforms, cloud_slot_size);
         let (depth_view, depth_bind_group) = create_depth_target(device, &depth_layout, [1, 1]);
         let (depth_write_view, _) = create_depth_target(device, &depth_layout, [1, 1]);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -566,6 +610,10 @@ impl PointRenderer {
             frame_bind_group,
             cloud_uniforms,
             cloud_bind_group,
+            cloud_slots,
+            cloud_slot_size,
+            cloud_layout,
+            draws: Vec::new(),
             depth_layout,
             depth_bind_group,
             depth_view,
@@ -830,32 +878,131 @@ impl PointRenderer {
         };
         self.queue
             .write_buffer(&self.frame_uniforms, 0, bytemuck::bytes_of(&frame));
-        if view.edl.enabled {
-            // The depth pre-pass samples the depth texture, so it must exist
+        // Per-cloud uniforms go into their own slot: a single shared block would
+        // let the last write of the frame win for every draw.
+        self.build_draws(clouds, eye);
+        self.plan_cache = plan.commands.len();
+        // The pre-pass is needed for EDL shading and, even with EDL off, for
+        // the depth translucent clouds test against.
+        let depth_needed = view.edl.enabled || self.draws.iter().any(|d| !d.opaque);
+        if depth_needed && !self.draws.is_empty() {
+            // The shaded pass samples the depth texture, so it must exist
             // before the pass is recorded; creating it here also means a
             // resize is handled outside the paint callback.
             self.ensure_depth(size);
-        }
-        self.plan_cache = plan.commands.len();
-
-        if !plan.commands.is_empty() {
-            let renderer: &PointRenderer = self;
-            PointRenderer::record_depth_pass(renderer, encoder, view, clouds, eye);
+            PointRenderer::record_depth_pass(self, encoder);
         }
     }
 
-    /// EDL depth pre-pass: renders every splat into an offscreen depth target
-    /// that the shaded pass samples for the eye-dome lighting neighbours.
-    fn record_depth_pass(
-        renderer: &PointRenderer,
-        encoder: &mut wgpu::CommandEncoder,
-        view: &ViewSettings,
-        clouds: &[&UploadedCloud],
-        eye: [f64; 3],
-    ) {
-        if !view.edl.enabled {
+    /// Fills the per-frame draw list and uploads one uniform slot per cloud.
+    ///
+    /// Order is deterministic: opaque clouds first (sorted by id), then the
+    /// translucent ones back to front so alpha blending composites in the
+    /// expected order.
+    fn build_draws(&mut self, clouds: &[&UploadedCloud], eye: [f64; 3]) {
+        struct Entry {
+            id: u64,
+            origin: [f64; 3],
+            opacity: f32,
+            distance: f32,
+            opaque: bool,
+        }
+        self.draws.clear();
+        let mut opaque: Vec<Entry> = Vec::new();
+        let mut translucent: Vec<Entry> = Vec::new();
+        for cloud in clouds {
+            if cloud.data.is_empty() || !self.bindings.contains_key(&cloud.id) {
+                continue;
+            }
+            let d = [
+                eye[0] - cloud.origin[0],
+                eye[1] - cloud.origin[1],
+                eye[2] - cloud.origin[2],
+            ];
+            let entry = Entry {
+                id: cloud.id,
+                origin: cloud.origin,
+                opacity: cloud.opacity.clamp(0.0, 1.0),
+                distance: (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() as f32,
+                opaque: !cloud.is_translucent(),
+            };
+            if entry.opaque {
+                opaque.push(entry);
+            } else {
+                translucent.push(entry);
+            }
+        }
+        opaque.sort_by_key(|e| e.id);
+        translucent.sort_by(|a, b| {
+            b.distance
+                .total_cmp(&a.distance)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        let entries: Vec<Entry> = opaque.into_iter().chain(translucent).collect();
+        if entries.is_empty() {
             return;
         }
+        self.ensure_cloud_slots(entries.len());
+        for (slot, entry) in entries.iter().enumerate() {
+            let rel = [
+                eye[0] - entry.origin[0],
+                eye[1] - entry.origin[1],
+                eye[2] - entry.origin[2],
+            ];
+            let uniforms = CloudUniforms {
+                origin_hi: [rel[0] as f32, rel[1] as f32, rel[2] as f32, 1.0],
+                origin_lo: [
+                    (rel[0] - rel[0] as f32 as f64) as f32,
+                    (rel[1] - rel[1] as f32 as f64) as f32,
+                    (rel[2] - rel[2] as f32 as f64) as f32,
+                    0.0,
+                ],
+                params: [
+                    1.0,
+                    entry.opacity,
+                    if entry.opaque { 0.0 } else { 1.0 },
+                    0.0,
+                ],
+            };
+            let offset = slot as u64 * self.cloud_slot_size;
+            self.queue
+                .write_buffer(&self.cloud_uniforms, offset, bytemuck::bytes_of(&uniforms));
+            self.draws.push(CloudDraw {
+                id: entry.id,
+                offset: offset as u32,
+                opaque: entry.opaque,
+            });
+        }
+    }
+
+    /// Grows the cloud uniform array when a scene holds more drawable clouds
+    /// than it currently has slots.
+    fn ensure_cloud_slots(&mut self, count: usize) {
+        if count <= self.cloud_slots {
+            return;
+        }
+        let slots = count.next_power_of_two().min(4096);
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("gnista-cloud"),
+            size: self.cloud_slot_size * slots as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        self.cloud_bind_group = create_cloud_bind_group(
+            &self.device,
+            &self.cloud_layout,
+            &buffer,
+            self.cloud_slot_size,
+        );
+        self.cloud_uniforms = buffer;
+        self.cloud_slots = slots;
+    }
+
+    /// EDL depth pre-pass: renders every opaque splat into an offscreen depth
+    /// target that the shaded pass samples for the eye-dome lighting neighbours
+    /// and that translucent clouds depth-test against. Translucent geometry is
+    /// deliberately left out: it must never occlude anything.
+    fn record_depth_pass(renderer: &PointRenderer, encoder: &mut wgpu::CommandEncoder) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("gnista-edl-depth"),
             color_attachments: &[],
@@ -879,7 +1026,7 @@ impl PointRenderer {
             0.0,
             1.0,
         );
-        renderer.record_draws(&mut pass, clouds, true, eye);
+        renderer.record_draws(&mut pass, true);
     }
 
     /// Records the shaded point pass into a render pass the caller opened.
@@ -914,7 +1061,8 @@ impl PointRenderer {
             return;
         }
         pass.set_viewport(0.0, 0.0, size[0] as f32, size[1] as f32, 0.0, 1.0);
-        self.record_draws(pass, clouds, false, camera.eye());
+        let _ = clouds;
+        self.record_draws(pass, false);
     }
 
     /// Like [`PointRenderer::render_into`], but into a pass the caller opened.
@@ -946,15 +1094,16 @@ impl PointRenderer {
         self.depth_size
     }
 
-    /// Records one indirect draw per cloud into any pass that owns references
+    /// Records one instanced draw per cloud into any pass that owns references
     /// with a `'static` lifetime (both the offscreen passes and egui's pass).
-    fn record_draws<'p>(
-        &'p self,
-        pass: &mut wgpu::RenderPass<'p>,
-        clouds: &[&'p UploadedCloud],
-        depth_only: bool,
-        eye: [f64; 3],
-    ) {
+    ///
+    /// The draw order comes from [`PointRenderer::build_draws`]: opaque clouds
+    /// first, then translucent ones back to front. `depth_only` keeps just the
+    /// opaque group, which is what the depth pre-pass needs.
+    fn record_draws<'p>(&'p self, pass: &mut wgpu::RenderPass<'p>, depth_only: bool) {
+        if self.draws.is_empty() {
+            return;
+        }
         pass.set_pipeline(if depth_only {
             &self.depth_pipeline
         } else {
@@ -962,28 +1111,14 @@ impl PointRenderer {
         });
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
         pass.set_bind_group(2, &self.depth_bind_group, &[]);
-        for cloud in clouds {
-            let Some(binding) = self.bindings.get(&cloud.id) else {
+        for draw in &self.draws {
+            if depth_only && !draw.opaque {
+                continue;
+            }
+            let Some(binding) = self.bindings.get(&draw.id) else {
                 continue;
             };
-            let origin = cloud.origin;
-            // Eye position relative to this cloud's origin: the shader
-            // subtracts it from the local vertex position, keeping every
-            // coordinate small enough for exact `f32` maths.
-            let rel = [eye[0] - origin[0], eye[1] - origin[1], eye[2] - origin[2]];
-            let uniforms = CloudUniforms {
-                origin_hi: [rel[0] as f32, rel[1] as f32, rel[2] as f32, 1.0],
-                origin_lo: [
-                    (rel[0] - rel[0] as f32 as f64) as f32,
-                    (rel[1] - rel[1] as f32 as f64) as f32,
-                    (rel[2] - rel[2] as f32 as f64) as f32,
-                    0.0,
-                ],
-                params: [1.0, 1.0, 0.0, 0.0],
-            };
-            self.queue
-                .write_buffer(&self.cloud_uniforms, 0, bytemuck::bytes_of(&uniforms));
-            pass.set_bind_group(1, &self.cloud_bind_group, &[]);
+            pass.set_bind_group(1, &self.cloud_bind_group, &[draw.offset]);
             pass.set_vertex_buffer(0, binding.buffer.slice(..));
             // The aggregate buffer holds exactly the chunks this frame's plan
             // selected, in order, so one instanced draw covers the cloud. The
@@ -1035,6 +1170,7 @@ fn uniform_layout(
     device: &wgpu::Device,
     label: &str,
     visibility: wgpu::ShaderStages,
+    dynamic: bool,
 ) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some(label),
@@ -1043,10 +1179,39 @@ fn uniform_layout(
             visibility,
             ty: wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
+                has_dynamic_offset: dynamic,
                 min_binding_size: None,
             },
             count: None,
+        }],
+    })
+}
+
+/// Size of one cloud uniform slot, rounded up to the device's dynamic-offset
+/// alignment so every slot can be addressed with `set_bind_group`.
+fn cloud_slot_size(device: &wgpu::Device) -> u64 {
+    let align = device.limits().min_uniform_buffer_offset_alignment as u64;
+    let size = std::mem::size_of::<CloudUniforms>() as u64;
+    let align = align.max(1);
+    size.div_ceil(align) * align
+}
+
+fn create_cloud_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    buffer: &wgpu::Buffer,
+    slot_size: u64,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("gnista-cloud-bind"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                buffer,
+                offset: 0,
+                size: std::num::NonZeroU64::new(slot_size),
+            }),
         }],
     })
 }

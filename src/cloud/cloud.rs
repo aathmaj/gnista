@@ -31,6 +31,15 @@ pub struct CloudMeta {
     /// True when the source format stored real RGB values.
     pub has_color: bool,
     pub source_path: Option<std::path::PathBuf>,
+    /// Display opacity in `0.0..=1.0`; `1.0` is fully opaque. Purely a display
+    /// property — the stored points are never changed by it.
+    #[serde(default = "default_opacity")]
+    pub opacity: f32,
+}
+
+/// Serde fallback for projects saved before per-cloud opacity existed.
+pub fn default_opacity() -> f32 {
+    1.0
 }
 
 /// A point cloud (or cloud segment) in the database tree.
@@ -72,6 +81,7 @@ impl Cloud {
                 fallback_rgb: [230, 230, 240],
                 has_color,
                 source_path: None,
+                opacity: default_opacity(),
             },
             bounds,
             data,

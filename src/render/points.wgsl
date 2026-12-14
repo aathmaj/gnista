@@ -30,6 +30,9 @@ struct VertexOut {
     @builtin(position) position: vec4<f32>,
     @location(0) colour: vec4<f32>,
     @location(1) uv: vec2<f32>,
+    /// NDC depth of the splat centre, used by the hand-written depth test of
+    /// the translucent pass (the shared pass has no depth attachment).
+    @location(2) depth: f32,
 };
 
 // Instanced attributes: one point per instance.
@@ -59,6 +62,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, p: Point) -> VertexOut {
         hidden.position = vec4<f32>(0.0, 0.0, 2.0, 1.0);
         hidden.colour = vec4<f32>(0.0);
         hidden.uv = corner;
+        hidden.depth = 2.0;
         return hidden;
     }
     let ndc = clip.xyz / clip.w;
@@ -68,6 +72,7 @@ fn vs_main(@builtin(vertex_index) vi: u32, p: Point) -> VertexOut {
     out.position = vec4<f32>(ndc.xy + corner * grow * 0.5, ndc.z, 1.0);
     out.colour = p.colour;
     out.uv = corner;
+    out.depth = ndc.z;
     return out;
 };
 
@@ -98,7 +103,18 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         factor = clamp(exp(-sum * frame.viewport.z), 0.25, 1.0);
     }
     let rgb = in.colour.rgb * factor;
-    return vec4<f32>(rgb, aa);
+    var alpha = aa;
+    // Translucent clouds: the shared egui pass has no depth attachment, so the
+    // opacity is applied here and splats hidden behind opaque geometry are
+    // rejected against the depth target of the opaque pre-pass.
+    if (cloud.params.z > 0.5) {
+        let opaque_depth = depth_of(floor(in.position.xy));
+        if (in.depth > opaque_depth + 0.00001) {
+            discard;
+        }
+        alpha = alpha * clamp(cloud.params.y, 0.0, 1.0);
+    }
+    return vec4<f32>(rgb, alpha);
 };
 
 // Depth of a texel of the first-pass depth target (normalised 0..1).
