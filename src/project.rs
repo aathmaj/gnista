@@ -342,8 +342,15 @@ impl Project {
                 }
                 Ok(JobOutcome::Replaced(cloud)) => {
                     let id = cloud.id;
+                    let after = *cloud;
                     if let Some(slot) = self.tree.cloud_mut(id) {
-                        *slot = *cloud;
+                        let before = slot.clone();
+                        *slot = after.clone();
+                        self.history
+                            .push(Box::new(crate::ops::history::ReplaceCloudData {
+                                before,
+                                after,
+                            }));
                     }
                     self.touch_cloud(id);
                     self.log_success(format!("{title}: cloud #{id} updated"));

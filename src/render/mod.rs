@@ -4,6 +4,7 @@
 pub mod camera;
 pub mod culling;
 pub mod device;
+pub mod edl;
 pub mod picking;
 pub mod projection;
 pub mod renderer;

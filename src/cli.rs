@@ -17,6 +17,7 @@ use crate::cloud::Cloud;
 use crate::error::Error;
 use crate::job::{JobOutcome, Progress};
 use crate::ops::filters::{radius_outlier_filter, random_subsample, sor_filter, voxel_subsample};
+use crate::ops::region_grow::{RegionGrowOptions, region_grow};
 use crate::ops::registration::{Transform, icp};
 
 /// Arguments of the headless mode.
@@ -56,6 +57,18 @@ pub struct Cli {
     /// Maximum ICP iterations.
     #[arg(long, default_value_t = 50)]
     pub iterations: usize,
+    /// Region growing segmentation: writes one file per cluster.
+    #[arg(long, value_names = ["IN", "OUT"])]
+    pub region_grow: Option<Vec<PathBuf>>,
+    /// Maximum normal deviation between neighbours, in degrees.
+    #[arg(long, default_value_t = 15.0, value_name = "DEG")]
+    pub angle: f32,
+    /// Maximum surface variation a point may have and still join a cluster.
+    #[arg(long, default_value_t = 0.05, value_name = "C")]
+    pub curvature: f32,
+    /// Minimum cluster size in points; smaller clusters are dropped.
+    #[arg(long, default_value_t = 50, value_name = "N")]
+    pub min_points: usize,
     /// Print information about a cloud instead of processing it.
     #[arg(long, value_name = "IN")]
     pub info: Option<PathBuf>,
@@ -94,9 +107,14 @@ pub struct Cli {
     /// Eye-dome lighting on the screenshot (`--no-edl` turns it off).
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
     pub edl: bool,
-    /// Strength of the eye-dome lighting shading.
-    #[arg(long, default_value_t = 1.0, value_name = "S")]
-    pub edl_strength: f32,
+    /// Built-in eye-dome lighting preset: `Airborne Terrain`,
+    /// `Indoor Architecture`, `Dense Vegetation` or `High-Density Fine`.
+    #[arg(long, value_name = "NAME")]
+    pub edl_preset: Option<String>,
+    /// Strength of the eye-dome lighting shading (defaults to 1.0, or the
+    /// value of the preset).
+    #[arg(long, value_name = "S")]
+    pub edl_strength: Option<f32>,
 }
 
 impl Cli {
@@ -107,6 +125,7 @@ impl Cli {
             && self.sor.is_none()
             && self.ror.is_none()
             && self.icp.is_none()
+            && self.region_grow.is_none()
             && self.info.is_none()
             && self.write.is_none()
             && self.screenshot.is_none()
@@ -144,6 +163,10 @@ impl Cli {
                 bail!("--icp needs FROM TO OUT, got {} paths", args.len());
             }
             return self.register(&args[0], &args[1], &args[2]);
+        }
+        if let Some(args) = &self.region_grow {
+            let (input, output) = pair(args, "--region-grow")?;
+            return self.segment(&input, &output);
         }
         bail!("no operation requested")
     }
@@ -283,6 +306,49 @@ impl Cli {
         Ok(format!("{}\n{}", report.summary(), merged))
     }
 
+    /// Region growing segmentation: one output file per cluster, named after
+    /// the cluster label.
+    fn segment(&self, input: &Path, output: &Path) -> anyhow::Result<String> {
+        let cloud = self.load(input)?;
+        let progress = Progress::new(1);
+        let opts = RegionGrowOptions {
+            angle_threshold_deg: self.angle,
+            curvature_threshold: self.curvature,
+            min_cluster_size: self.min_points,
+            ..Default::default()
+        };
+        let result = region_grow(&cloud.data, &opts, &progress)?;
+        if result.cluster_count == 0 {
+            bail!(
+                "no cluster reached --min-points {}; try a larger --angle, a higher --curvature or fewer points",
+                self.min_points
+            );
+        }
+        let mut children = Vec::with_capacity(result.cluster_count);
+        for (label, indices) in result.clusters() {
+            let mut child = cloud.clone();
+            child.data = cloud.data.gather(&indices);
+            child.bounds = child.data.bounds();
+            child.scalar_fields.clear();
+            child.meta.name = format!("region {label}");
+            child.touch();
+            children.push(child);
+        }
+        crate::io::export_clouds(output, &children, &Progress::new(1))
+            .with_context(|| format!("writing {}", output.display()))?;
+        let files = if children.len() == 1 {
+            output.display().to_string()
+        } else {
+            format!("{}*", output.display())
+        };
+        Ok(format!(
+            "{} clusters {:?} of {} points -> {files}",
+            result.cluster_count,
+            result.sizes,
+            cloud.len()
+        ))
+    }
+
     /// The demo clouds requested on the command line.
     fn demo_clouds(&self) -> anyhow::Result<Vec<Cloud>> {
         let name = self.demo.as_deref().unwrap_or("terrain");
@@ -365,8 +431,29 @@ impl Cli {
             ..Default::default()
         };
         options.view.point_size = self.point_size.max(1.0);
+        if let Some(name) = &self.edl_preset {
+            let preset = crate::render::edl::find(name).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "unknown EDL preset '{name}'; pick one of: {}",
+                    crate::render::edl::PRESETS
+                        .iter()
+                        .map(|p| p.name)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })?;
+            crate::render::edl::apply_preset(&preset, &mut options.view.edl);
+        } else {
+            // Historically the headless renderer shaded at full strength.
+            options.view.edl.strength = 1.0;
+        }
+        if let Some(strength) = self.edl_strength {
+            if !strength.is_finite() || strength < 0.0 {
+                bail!("--edl-strength must be a positive number, got {strength}");
+            }
+            options.view.edl.strength = strength;
+        }
         options.view.edl.enabled = self.edl;
-        options.view.edl.strength = self.edl_strength;
         if let Some(distance) = distance {
             options.distance = distance;
         }

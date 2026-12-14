@@ -63,8 +63,10 @@ threads; the viewport shows a sparse preview immediately.
   LRU VRAM cache bounded by a 5M–100M point budget; the visible chunks of a
   cloud are stitched into one vertex buffer and drawn as a single instanced
   call.
-- Two-pass WGSL Eye-Dome Lighting, round anti-aliased point sprites,
-  adjustable point size, perspective and orthographic cameras.
+- Two-pass WGSL Eye-Dome Lighting with four tuned presets (Airborne Terrain,
+  Indoor Architecture, Dense Vegetation, High-Density Fine) plus manual
+  strength/radius sliders, round anti-aliased point sprites, adjustable point
+  size, perspective and orthographic cameras.
 - Colour by RGB, elevation, intensity, ASPRS classification (editable palette
   and visibility), return number, normals, or any computed scalar field, with
   Viridis / Turbo / Jet / Inferno / Magma / Plasma / Cividis / Greyscale ramps
@@ -84,6 +86,10 @@ threads; the viewport shows a sparse preview immediately.
 - PCA normal estimation with orientation propagation, local roughness and
   density scalar fields.
 - RANSAC plane / ground segmentation.
+- Region growing on PCA normals: clusters are grown where neighbouring normals
+  agree within an angle threshold and the local surface variation stays under
+  a curvature threshold. Results land in a `Region` scalar field or are split
+  into child clouds, and are undoable.
 - Registration: 3+ point-pair picking, colour-pair seeding, and ICP refinement
   with RMS report and the resulting 4×4 matrix.
 - Cloud-to-cloud (C2C) nearest-neighbour distances, split/filter by scalar
@@ -102,6 +108,8 @@ pointforge --subsample in.laz out.ply --random 0.25
 pointforge --sor in.las out.las --k 12 --sigma 1.5
 pointforge --ror in.las out.las --radius 0.5 --k 4
 pointforge --icp scan-a.las scan-b.las merged.laz --iterations 50
+pointforge --region-grow in.laz regions.laz --angle 15 --min-points 50
+pointforge --region-grow vegetation.e57 veg.laz --angle 25 --curvature 0.3
 pointforge --info in.copc.laz
 ```
 
@@ -130,6 +138,11 @@ pointforge --demo terrain --screenshot docs/terrain.png --size 1280x720 --distan
 | `--yaw <deg>` / `--pitch <deg>` | Camera orientation |
 | `--point-size <px>` | Splat diameter in pixels |
 | `--edl <true\|false>` / `--edl-strength <s>` | Eye-Dome Lighting toggle and strength |
+| `--edl-preset <name>` | EDL preset: `Airborne Terrain`, `Indoor Architecture`, `Dense Vegetation`, `High-Density Fine` (case-insensitive; `Custom` or no preset keeps the explicit values) |
+| `--region-grow <in> <out>` | Region-growing segmentation, one output file per cluster |
+| `--angle <deg>` | Region-growing normal deviation threshold (default `15`) |
+| `--curvature <c>` | Region-growing surface-variation threshold (default `0.05`) |
+| `--min-points <n>` | Drop region-growing clusters smaller than `n` points (default `50`) |
 | `--voxel <size>` | Voxel size for `--subsample` |
 
 `examples/data/` ships reference scans used by the tests and screenshots:
@@ -180,6 +193,8 @@ COPC support is behind the default `copc` feature; build with
 | Shortcut cheatsheet | `F1` |
 | Recent files | *File ▸ Recent* |
 | Turntable animation | View ▸ Turntable |
+| EDL preset | View tab ▸ *EDL preset* dropdown |
+| Region growing | Process ▸ *Region growing* |
 | Cancel background jobs / clear tools | `Esc` (`Ctrl+Esc` cancels jobs) |
 
 Drag a file onto the window (or *File ▸ Import* or *File ▸ Recent*) to open
@@ -199,9 +214,9 @@ src/
   io/               format dispatch, merging, export
   octree/           out-of-core octree build, storage, queries
   render/           RTE camera, projections, frustum, SSR traversal, wgpu
-                    pipelines and the EDL post-process
-  ops/              filters, normals/RANSAC, registration, distance,
-                    selection, measurement, undo/redo history
+                    pipelines, the EDL post-process and its presets
+  ops/              filters, normals/RANSAC, region growing, registration,
+                    distance, selection, measurement, undo/redo history
   job/              background task manager with progress + cancellation
   ui/               scene tree, viewport, properties, console, status bar
   cli.rs            headless subcommands
@@ -219,7 +234,8 @@ cargo clippy --all-targets
 ```
 
 The suite covers octree construction/traversal and query correctness against
-brute force, every filter and registration routine, measurement maths,
+brute force, every filter and registration routine, region-growing
+segmentation of synthetic surfaces, measurement maths,
 undo/redo, and round-trips through LAS, LAZ, COPC, PLY, E57 and CSV that go
 through the same import/export dispatch the GUI and CLI use. Colours,
 intensities, classifications and return numbers are checked point by point,

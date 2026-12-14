@@ -10,5 +10,6 @@ pub mod grid;
 pub mod history;
 pub mod measure;
 pub mod normals;
+pub mod region_grow;
 pub mod registration;
 pub mod selection;

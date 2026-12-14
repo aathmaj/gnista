@@ -12,6 +12,7 @@ use pointforge::ops::filters::{
 use pointforge::ops::history::{AddCloud, History};
 use pointforge::ops::measure::{Angle, Polyline, Segment};
 use pointforge::ops::normals::{NormalOptions, estimate_normals, ransac_planes};
+use pointforge::ops::region_grow::{self, RegionGrowOptions, region_grow};
 use pointforge::ops::registration::{Transform, icp};
 use pointforge::ops::selection;
 
@@ -290,4 +291,69 @@ fn undo_redo_roundtrips_the_database_tree() {
     history.redo(&mut tree).expect("redo again");
     assert_eq!(tree.iter_clouds().len(), 1);
     assert_eq!(tree.iter_clouds()[0].meta.name, "added");
+}
+
+/// A dense lattice over `[-10, 10]^2` mapped through `map`; every surface is
+/// sampled with the same point count so cluster sizes stay comparable.
+fn lattice(n: usize, map: impl Fn(f64, f64) -> [f64; 3]) -> CloudData {
+    let mut data = CloudData::with_capacity(n * n);
+    for i in 0..n {
+        for j in 0..n {
+            let u = -10.0 + 20.0 * i as f64 / (n - 1) as f64;
+            let v = -10.0 + 20.0 * j as f64 / (n - 1) as f64;
+            data.push_point(map(u, v));
+        }
+    }
+    data.ensure_aligned();
+    data
+}
+
+#[test]
+fn region_growing_separates_a_floor_from_a_wall() {
+    // A horizontal floor crossed by a vertical wall along `y = 4100000`;
+    // both surfaces touch, so only the normal angle can split them.
+    let mut data = lattice(40, |x, y| [500_000.0 + x, 4_100_000.0 + y, 120.0]);
+    data.append(&lattice(40, |x, z| [500_000.0 + x, 4_100_000.0, 110.0 + z]));
+    let result = region_grow(&data, &RegionGrowOptions::default(), &progress()).expect("grow");
+
+    assert!(result.cluster_count >= 2, "clusters: {:?}", result.sizes);
+    let floor = result.labels[0];
+    let wall = result.labels[1600];
+    assert_ne!(floor, region_grow::UNASSIGNED);
+    assert_ne!(wall, region_grow::UNASSIGNED);
+    assert_ne!(floor, wall, "the 90 degree crease must split the surfaces");
+
+    let assigned: usize = result.sizes.iter().sum();
+    assert!(
+        assigned * 10 >= 1600 * 9,
+        "assigned {assigned} of 1600 points, clusters: {:?}",
+        result.sizes
+    );
+    let clusters = result.clusters();
+    assert_eq!(clusters[0].1.len(), result.sizes[clusters[0].0 as usize]);
+}
+
+#[test]
+fn region_growing_drops_clusters_below_min_points() {
+    let mut data = lattice(40, |x, y| [x, y, 0.0]);
+    data.append(&lattice(5, |x, y| [100.0 + 0.1 * x, y, 0.0]));
+    let opts = RegionGrowOptions {
+        min_cluster_size: 50,
+        ..Default::default()
+    };
+    let result = region_grow(&data, &opts, &progress()).expect("grow");
+
+    assert_eq!(result.cluster_count, 1, "clusters: {:?}", result.sizes);
+    assert_eq!(result.sizes[0], 1600);
+    assert!(
+        result.labels[1600..]
+            .iter()
+            .all(|l| *l == region_grow::UNASSIGNED)
+    );
+}
+
+#[test]
+fn region_growing_rejects_empty_clouds() {
+    let opts = RegionGrowOptions::default();
+    assert!(region_grow(&CloudData::new(), &opts, &progress()).is_err());
 }

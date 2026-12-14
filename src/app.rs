@@ -6,8 +6,9 @@ use std::time::Instant;
 
 use egui::{RichText, Ui};
 
-use crate::cloud::{Cloud, DbTree, RenderColorSpec};
+use crate::cloud::{Cloud, ColorMap, DbTree, RenderColorSpec, ScalarAttribute};
 use crate::job::{JobOutcome, Progress};
+use crate::ops::region_grow::{self, RegionGrowOptions};
 use crate::project::{LogLevel, MeasureTool, Project};
 use crate::recent::RecentFiles;
 use crate::render::{Camera, NavigationMode, Projection};
@@ -85,6 +86,11 @@ pub struct PointForgeApp {
     turntable_speed: f32,
     /// Three in-memory camera slots, saved from the View menu.
     camera_presets: [Option<Camera>; 3],
+    /// Region-growing parameters edited in the Process menu.
+    region: RegionGrowOptions,
+    /// Cloud whose `Region` field should drive the colouring once its job
+    /// finished.
+    pending_field: Option<u64>,
 }
 
 impl Default for PointForgeApp {
@@ -108,6 +114,8 @@ impl PointForgeApp {
             turntable: false,
             turntable_speed: 18.0,
             camera_presets: std::array::from_fn(|_| None),
+            region: RegionGrowOptions::default(),
+            pending_field: None,
         }
     }
 
@@ -147,6 +155,7 @@ impl PointForgeApp {
         };
 
         self.project.poll_jobs();
+        self.show_pending_field();
         self.shortcuts(ctx);
         self.drag_and_drop(ctx);
         if self.turntable {
@@ -330,6 +339,19 @@ impl PointForgeApp {
         {
             let view = &mut self.project.view;
             ui.checkbox(&mut view.edl.enabled, "Eye-Dome Lighting");
+            let active = crate::render::edl::detect(&view.edl);
+            egui::ComboBox::from_id_salt("edl-preset")
+                .selected_text(format!("EDL preset: {active}"))
+                .show_ui(ui, |ui| {
+                    for preset in crate::render::edl::PRESETS {
+                        let selected = preset.name == active;
+                        if ui.selectable_label(selected, preset.name).clicked() {
+                            crate::render::edl::apply_preset(&preset, &mut view.edl);
+                        }
+                    }
+                    ui.separator();
+                    ui.label(RichText::new(crate::render::edl::CUSTOM).weak());
+                });
             ui.add(egui::Slider::new(&mut view.point_size, 1.0..=10.0).text("Point size"));
             ui.add(egui::Slider::new(&mut view.sse_bias, 0.1..=4.0).text("LOD bias"));
             ui.add(egui::Slider::new(&mut view.edl.strength, 0.0..=2.0).text("EDL strength"));
@@ -667,6 +689,30 @@ impl PointForgeApp {
                 }
             }
         });
+        ui.menu_button("Region growing", |ui| {
+            ui.add(
+                egui::Slider::new(&mut self.region.angle_threshold_deg, 1.0..=90.0).text("Angle °"),
+            );
+            ui.add(
+                egui::Slider::new(&mut self.region.curvature_threshold, 0.0..=0.5)
+                    .text("Curvature"),
+            );
+            ui.add(
+                egui::Slider::new(&mut self.region.min_cluster_size, 1..=5_000).text("Min points"),
+            );
+            ui.add(egui::Slider::new(&mut self.region.k_neighbors, 4..=64).text("Neighbours"));
+            ui.separator();
+            if ui.button("Segment (Region attribute)").clicked() {
+                let opts = self.region;
+                self.spawn_region_grow(id, opts, false);
+                ui.close();
+            }
+            if ui.button("Segment and split into clouds").clicked() {
+                let opts = self.region;
+                self.spawn_region_grow(id, opts, true);
+                ui.close();
+            }
+        });
         ui.menu_button("Roughness / density", |ui| {
             if ui.button("Roughness").clicked() {
                 let cell = diag / 400.0;
@@ -804,6 +850,89 @@ impl PointForgeApp {
                 report.summary()
             )))
         });
+    }
+
+    /// Segments a cloud with region growing in the background.
+    ///
+    /// Without `split` the labels land in a `Region` scalar field of the same
+    /// cloud (an undoable in-place edit); with `split` every cluster becomes a
+    /// child cloud in the database tree.
+    fn spawn_region_grow(&mut self, id: u64, opts: RegionGrowOptions, split: bool) {
+        let Some(cloud) = self.project.tree.cloud(id).cloned() else {
+            return;
+        };
+        let title = if split {
+            "Region growing (split)"
+        } else {
+            "Region growing"
+        };
+        self.project.tasks.spawn(title, move |progress| {
+            progress.set_stage("segmenting");
+            let result = region_grow::region_grow(&cloud.data, &opts, progress)?;
+            progress.check()?;
+            if result.cluster_count == 0 {
+                return Err(crate::error::Error::invalid(
+                    "no cluster reached the minimum point count",
+                ));
+            }
+            if split {
+                let mut out = Vec::with_capacity(result.cluster_count);
+                for (label, indices) in result.clusters() {
+                    let mut child = cloud.clone();
+                    child.data = cloud.data.gather(&indices);
+                    child.bounds = child.data.bounds();
+                    child.scalar_fields.clear();
+                    child.meta.name = format!("{} [region {label}]", cloud.meta.name);
+                    child.touch();
+                    out.push(child);
+                }
+                return Ok(JobOutcome::Clouds(out));
+            }
+            let mut out = cloud.clone();
+            out.scalar_fields
+                .retain(|field| field.name != region_grow::FIELD_NAME);
+            out.scalar_fields
+                .push(crate::cloud::ScalarField::from_values(
+                    region_grow::FIELD_NAME,
+                    result.region_values(),
+                ));
+            out.touch();
+            Ok(JobOutcome::Replaced(Box::new(out)))
+        });
+        if !split {
+            self.pending_field = Some(id);
+        }
+    }
+
+    /// Colours a cloud by the scalar field its background job just produced.
+    fn show_pending_field(&mut self) {
+        let Some(id) = self.pending_field else {
+            return;
+        };
+        let Some(cloud) = self.project.tree.cloud(id) else {
+            self.pending_field = None;
+            return;
+        };
+        let Some(index) = cloud
+            .scalar_fields
+            .iter()
+            .position(|field| field.name == region_grow::FIELD_NAME)
+        else {
+            return;
+        };
+        let field = &cloud.scalar_fields[index];
+        let spec = RenderColorSpec::Scalar {
+            attribute: ScalarAttribute::Field(index),
+            map: ColorMap::Viridis,
+            // Unassigned points are stored as -1 and must not stretch the ramp.
+            min: field.min.max(0.0),
+            max: field.max,
+            clamp: true,
+        };
+        if let Some(slot) = self.project.tree.spec_mut(id) {
+            *slot = spec;
+        }
+        self.pending_field = None;
     }
 
     fn spawn_scalar(&mut self, title: &str, id: u64, kind: ScalarKind) {
