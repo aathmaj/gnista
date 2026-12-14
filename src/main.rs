@@ -1,4 +1,4 @@
-//! PointForge binary entry point.
+//! Gnista binary entry point.
 //!
 //! Without arguments the docked workstation window opens; with a headless
 //! operation flag (`--convert`, `--subsample`, `--sor`, `--ror`, `--icp`,
@@ -6,8 +6,8 @@
 
 use std::path::PathBuf;
 
-use pointforge::app::PointForgeApp;
-use pointforge::cli;
+use gnista::app::GnistaApp;
+use gnista::cli;
 
 fn main() -> anyhow::Result<()> {
     // `--help` and `--version` exit inside clap.
@@ -22,12 +22,12 @@ fn main() -> anyhow::Result<()> {
     let demo = cli
         .demo
         .as_deref()
-        .and_then(pointforge::examples::SampleKind::parse);
+        .and_then(gnista::examples::SampleKind::parse);
     if cli.demo.is_some() && demo.is_none() {
         eprintln!(
             "error: unknown demo '{}'; pick one of: {}",
             cli.demo.as_deref().unwrap_or_default(),
-            pointforge::examples::SampleKind::ALL
+            gnista::examples::SampleKind::ALL
                 .iter()
                 .map(|k| k.name())
                 .collect::<Vec<_>>()
@@ -41,15 +41,11 @@ fn main() -> anyhow::Result<()> {
 /// Opens the workstation window, optionally importing a file at startup.
 fn run_gui(
     start: Option<PathBuf>,
-    demo: Option<pointforge::examples::SampleKind>,
+    demo: Option<gnista::examples::SampleKind>,
 ) -> anyhow::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title(format!(
-                "{} {}",
-                pointforge::APP_NAME,
-                pointforge::APP_VERSION
-            ))
+            .with_title(format!("{} {}", gnista::APP_NAME, gnista::APP_VERSION))
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([960.0, 600.0])
             .with_drag_and_drop(true),
@@ -58,11 +54,11 @@ fn run_gui(
         ..Default::default()
     };
     eframe::run_native(
-        "pointforge",
+        "gnista",
         options,
         Box::new(move |cc| {
             let _ = cc;
-            let mut app = PointForgeApp::new();
+            let mut app = GnistaApp::new();
             if let Some(path) = start {
                 app.open_path(path);
             }

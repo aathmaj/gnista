@@ -1,4 +1,4 @@
-//! PointForge — GPU point cloud viewer, inspector and processing workstation.
+//! Gnista — GPU point cloud viewer, inspector and processing workstation.
 //!
 //! The crate is split into a headless core (cloud model, formats, octree,
 //! processing operations) and an optional GUI shell. Everything except the

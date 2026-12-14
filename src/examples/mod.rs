@@ -4,7 +4,7 @@
 //! code path the viewer cares about (RGB, intensity, ASPRS classes, topo-bathymetry,
 //! multi-return airborne scans, multi-scan E57 and the ASCII importer).
 //!
-//! `sandbox/pointforge_sandbox.rs` writes those clouds to disk for the examples,
+//! `sandbox/gnista_sandbox.rs` writes those clouds to disk for the examples,
 //! and `tests/fixtures.rs` renders them headlessly with [`Snapshot`] so the
 //! shaders, the octree traversal and the EDL pass are covered by CI without a
 //! window.

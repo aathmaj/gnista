@@ -12,7 +12,7 @@ pub mod copc;
 
 use std::path::Path;
 
-/// Every format PointForge can read.
+/// Every format Gnista can read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointFormat {
     Las,

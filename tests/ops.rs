@@ -3,18 +3,18 @@
 #[path = "common/mod.rs"]
 mod common;
 
-use pointforge::cloud::{Cloud, CloudData, DbTree, RenderColorSpec};
-use pointforge::job::Progress;
-use pointforge::ops::distance::{c2c_distances, density, roughness};
-use pointforge::ops::filters::{
+use gnista::cloud::{Cloud, CloudData, DbTree, RenderColorSpec};
+use gnista::job::Progress;
+use gnista::ops::distance::{c2c_distances, density, roughness};
+use gnista::ops::filters::{
     radius_outlier_filter, random_subsample, sor_filter, spatial_subsample, voxel_subsample,
 };
-use pointforge::ops::history::{AddCloud, History};
-use pointforge::ops::measure::{Angle, Polyline, Segment};
-use pointforge::ops::normals::{NormalOptions, estimate_normals, ransac_planes};
-use pointforge::ops::region_grow::{self, RegionGrowOptions, region_grow};
-use pointforge::ops::registration::{Transform, icp};
-use pointforge::ops::selection;
+use gnista::ops::history::{AddCloud, History};
+use gnista::ops::measure::{Angle, Polyline, Segment};
+use gnista::ops::normals::{NormalOptions, estimate_normals, ransac_planes};
+use gnista::ops::region_grow::{self, RegionGrowOptions, region_grow};
+use gnista::ops::registration::{Transform, icp};
+use gnista::ops::selection;
 
 fn progress() -> std::sync::Arc<Progress> {
     Progress::new(100)

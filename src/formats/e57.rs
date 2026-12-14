@@ -283,7 +283,7 @@ pub fn write(path: &Path, clouds: &[Cloud]) -> Result<()> {
     file.finalize().map_err(|e| Error::E57(e.to_string()))?;
     Ok(())
 }
-/// Stable GUID used for files written by PointForge.
+/// Stable GUID used for files written by Gnista.
 const GUID: &str = "2b6b8b4a-6a5a-4f47-9d6b-1178c6f2b6f1";
 
 #[cfg(test)]

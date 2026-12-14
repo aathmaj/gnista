@@ -426,7 +426,7 @@ impl PointRenderer {
         budget: u64,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("pointforge-points"),
+            label: Some("gnista-points"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
         let uniform = |label: &str, size: u64| {
@@ -437,26 +437,17 @@ impl PointRenderer {
                 mapped_at_creation: false,
             })
         };
-        let frame_uniforms = uniform(
-            "pointforge-frame",
-            std::mem::size_of::<FrameUniforms>() as u64,
-        );
-        let cloud_uniforms = uniform(
-            "pointforge-cloud",
-            std::mem::size_of::<CloudUniforms>() as u64,
-        );
+        let frame_uniforms = uniform("gnista-frame", std::mem::size_of::<FrameUniforms>() as u64);
+        let cloud_uniforms = uniform("gnista-cloud", std::mem::size_of::<CloudUniforms>() as u64);
         let frame_layout = uniform_layout(
             device,
-            "pointforge-frame-layout",
+            "gnista-frame-layout",
             wgpu::ShaderStages::VERTEX_FRAGMENT,
         );
-        let cloud_layout = uniform_layout(
-            device,
-            "pointforge-cloud-layout",
-            wgpu::ShaderStages::VERTEX,
-        );
+        let cloud_layout =
+            uniform_layout(device, "gnista-cloud-layout", wgpu::ShaderStages::VERTEX);
         let depth_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("pointforge-depth-layout"),
+            label: Some("gnista-depth-layout"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
@@ -477,7 +468,7 @@ impl PointRenderer {
             ],
         });
         let frame_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("pointforge-frame-bind"),
+            label: Some("gnista-frame-bind"),
             layout: &frame_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
@@ -485,7 +476,7 @@ impl PointRenderer {
             }],
         });
         let cloud_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("pointforge-cloud-bind"),
+            label: Some("gnista-cloud-bind"),
             layout: &cloud_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
@@ -495,7 +486,7 @@ impl PointRenderer {
         let (depth_view, depth_bind_group) = create_depth_target(device, &depth_layout, [1, 1]);
         let (depth_write_view, _) = create_depth_target(device, &depth_layout, [1, 1]);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pointforge-points-layout"),
+            label: Some("gnista-points-layout"),
             bind_group_layouts: &[
                 Some(&frame_layout),
                 Some(&cloud_layout),
@@ -544,7 +535,7 @@ impl PointRenderer {
             })
         };
         let pipeline = describe(
-            "pointforge-points",
+            "gnista-points",
             &[Some(wgpu::ColorTargetState {
                 format: target_format,
                 blend: Some(wgpu::BlendState::ALPHA_BLENDING),
@@ -556,7 +547,7 @@ impl PointRenderer {
         // object: wgpu compares a pass' attachment formats with the pipeline,
         // and `prepare_frame` opens a pass without any attachment at all.
         let depth_pipeline = describe(
-            "pointforge-points-depth",
+            "gnista-points-depth",
             &[],
             Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth32Float,
@@ -660,7 +651,7 @@ impl PointRenderer {
             let buffer = self
                 .device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("pointforge-chunk"),
+                    label: Some("gnista-chunk"),
                     contents: bytemuck::cast_slice(slice),
                     // `COPY_SRC` lets `bind_cloud` aggregate chunks on the GPU;
                     // without it every multi-chunk cloud trips a validation error.
@@ -718,7 +709,7 @@ impl PointRenderer {
         let buffer = match &existing {
             Some((_, buffer)) if buffer.size() >= needed => buffer.clone(),
             _ => self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("pointforge-cloud-vertices"),
+                label: Some("gnista-cloud-vertices"),
                 size: needed,
                 usage: wgpu::BufferUsages::VERTEX
                     | wgpu::BufferUsages::COPY_DST
@@ -866,7 +857,7 @@ impl PointRenderer {
             return;
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("pointforge-edl-depth"),
+            label: Some("gnista-edl-depth"),
             color_attachments: &[],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &renderer.depth_write_view,
@@ -1008,7 +999,7 @@ fn create_depth_target(
     size: [u32; 2],
 ) -> (wgpu::TextureView, wgpu::BindGroup) {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("pointforge-depth"),
+        label: Some("gnista-depth"),
         size: wgpu::Extent3d {
             width: size[0].max(1),
             height: size[1].max(1),
@@ -1024,7 +1015,7 @@ fn create_depth_target(
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
     let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("pointforge-depth-bind"),
+        label: Some("gnista-depth-bind"),
         layout,
         entries: &[
             wgpu::BindGroupEntry {

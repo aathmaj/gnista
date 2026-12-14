@@ -511,7 +511,7 @@ pub fn capture_snapshot_on(
     let (width, height) = (width.max(1), height.max(1));
     let format = wgpu::TextureFormat::Rgba8UnormSrgb;
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("pointforge-capture-target"),
+        label: Some("gnista-capture-target"),
         size: wgpu::Extent3d {
             width,
             height,
@@ -550,12 +550,12 @@ pub fn capture_snapshot_on(
         renderer.cache_mut(),
     );
     let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("pointforge-capture"),
+        label: Some("gnista-capture"),
     });
     renderer.prepare_frame(&mut encoder, [width, height], &plan, camera, view, &refs);
     {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("pointforge-capture-colour"),
+            label: Some("gnista-capture-colour"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &view_tex,
                 resolve_target: None,
@@ -579,7 +579,7 @@ pub fn capture_snapshot_on(
     }
     let (unpadded_row, padded_row) = readback_rows(width);
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("pointforge-capture-readback"),
+        label: Some("gnista-capture-readback"),
         size: (padded_row * height as usize) as u64,
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
@@ -824,7 +824,7 @@ impl Viewport {
         }
         let response = ui.interact(
             rect,
-            egui::Id::unique("pointforge-view"),
+            egui::Id::unique("gnista-view"),
             Sense::click_and_drag(),
         );
         ui.painter()
@@ -1440,7 +1440,7 @@ impl TabViewer for Pane<'_> {
     }
 
     fn id(&mut self, tab: &mut Tab) -> egui::Id {
-        egui::Id::unique(("pointforge-tab", *tab))
+        egui::Id::unique(("gnista-tab", *tab))
     }
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut Tab) {

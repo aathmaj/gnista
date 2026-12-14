@@ -4,7 +4,7 @@
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Display name used in window titles and log entries.
-pub const APP_NAME: &str = "PointForge";
+pub const APP_NAME: &str = "Gnista";
 
 /// Default point budget for the VRAM cache (points).
 pub const DEFAULT_VRAM_POINTS: u64 = 20_000_000;

@@ -8,11 +8,11 @@ mod common;
 
 use std::path::PathBuf;
 
-use pointforge::cloud::{Cloud, CloudData};
-use pointforge::formats::ImportOptions;
-use pointforge::formats::ascii::{self, AsciiOptions};
-use pointforge::formats::{copc, csv_export, e57, las, ply};
-use pointforge::scratch;
+use gnista::cloud::{Cloud, CloudData};
+use gnista::formats::ImportOptions;
+use gnista::formats::ascii::{self, AsciiOptions};
+use gnista::formats::{copc, csv_export, e57, las, ply};
+use gnista::scratch;
 
 fn tmp(name: &str) -> PathBuf {
     let dir = scratch::temp_dir("fmt");
@@ -41,14 +41,12 @@ fn assert_same_points(a: &CloudData, b: &CloudData, tolerance: f64) {
 /// Imports through the public `io` dispatcher — the path both the GUI and the
 /// CLI take — and unwraps the single-cloud outcome.
 fn import(path: &std::path::Path) -> Cloud {
-    let progress = std::sync::Arc::new(pointforge::job::Progress::new(1));
-    match pointforge::io::import_file(path, "roundtrip", &ImportOptions::default(), &progress)
+    let progress = std::sync::Arc::new(gnista::job::Progress::new(1));
+    match gnista::io::import_file(path, "roundtrip", &ImportOptions::default(), &progress)
         .unwrap_or_else(|e| panic!("import {}: {e}", path.display()))
     {
-        pointforge::job::JobOutcome::Cloud(cloud) => *cloud,
-        pointforge::job::JobOutcome::Clouds(clouds) => {
-            clouds.into_iter().next().expect("one cloud")
-        }
+        gnista::job::JobOutcome::Cloud(cloud) => *cloud,
+        gnista::job::JobOutcome::Clouds(clouds) => clouds.into_iter().next().expect("one cloud"),
         other => panic!("import produced {other:?}, not a cloud"),
     }
 }
@@ -57,8 +55,8 @@ fn import(path: &std::path::Path) -> Cloud {
 /// writer, the extension dispatch and the reader are all exercised at once.
 fn export_and_reimport(cloud: &Cloud, name: &str) -> Cloud {
     let path = tmp(name);
-    let progress = std::sync::Arc::new(pointforge::job::Progress::new(1));
-    pointforge::io::export_clouds(&path, std::slice::from_ref(cloud), &progress)
+    let progress = std::sync::Arc::new(gnista::job::Progress::new(1));
+    gnista::io::export_clouds(&path, std::slice::from_ref(cloud), &progress)
         .unwrap_or_else(|e| panic!("export {}: {e}", path.display()));
     import(&path)
 }
@@ -148,11 +146,11 @@ fn e57_keeps_colours_on_every_point() {
 fn export_refuses_an_unknown_extension() {
     let cloud = cloud_of(common::cube(50, 1.0, 5));
     let path = tmp("cloud.nope");
-    let progress = std::sync::Arc::new(pointforge::job::Progress::new(1));
-    let error = pointforge::io::export_clouds(&path, std::slice::from_ref(&cloud), &progress)
+    let progress = std::sync::Arc::new(gnista::job::Progress::new(1));
+    let error = gnista::io::export_clouds(&path, std::slice::from_ref(&cloud), &progress)
         .expect_err("unknown extension must be rejected");
     assert!(
-        matches!(error, pointforge::error::Error::UnsupportedFormat { .. }),
+        matches!(error, gnista::error::Error::UnsupportedFormat { .. }),
         "{error:?}"
     );
 }

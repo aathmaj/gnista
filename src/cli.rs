@@ -2,10 +2,10 @@
 //! reachable from scripts and CI without opening a window.
 //!
 //! ```text
-//! pointforge --convert in.copc.laz out.laz
-//! pointforge --subsample in.laz out.ply --voxel 0.05
-//! pointforge --sor in.las out.las --k 12 --sigma 1.5
-//! pointforge --icp scan-a.laz scan-b.laz merged.laz
+//! gnista --convert in.copc.laz out.laz
+//! gnista --subsample in.laz out.ply --voxel 0.05
+//! gnista --sor in.las out.las --k 12 --sigma 1.5
+//! gnista --icp scan-a.laz scan-b.laz merged.laz
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -22,7 +22,7 @@ use crate::ops::registration::{Transform, icp};
 
 /// Arguments of the headless mode.
 #[derive(Debug, Parser)]
-#[command(name = "pointforge", version, about = "GPU point-cloud workstation")]
+#[command(name = "gnista", version, about = "GPU point-cloud workstation")]
 pub struct Cli {
     /// Convert a cloud between formats (extension decides the output format).
     #[arg(long, value_names = ["IN", "OUT"])]

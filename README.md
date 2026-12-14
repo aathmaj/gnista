@@ -1,10 +1,10 @@
-# PointForge
+# Gnista
 
 A GPU-accelerated 3D point-cloud viewer, inspector and processing workstation
 for Windows, macOS and Linux — a Rust counterpart to CloudCompare, built on
 `eframe`, `wgpu` and `egui_dock`.
 
-PointForge opens multi-gigabyte LiDAR and photogrammetry scans out-of-core,
+Gnista opens multi-gigabyte LiDAR and photogrammetry scans out-of-core,
 renders them with Eye-Dome Lighting at survey coordinates without vertex
 jitter, and gives you the editing, measurement and registration tools you need
 to turn raw scans into deliverables.
@@ -102,15 +102,15 @@ multi-segment polyline length, 3-point angle, and 2.5D grid volume.
 **Headless CLI** — the same engine without a window:
 
 ```text
-pointforge --convert in.copc.laz out.laz
-pointforge --subsample in.laz out.ply --voxel 0.05
-pointforge --subsample in.laz out.ply --random 0.25
-pointforge --sor in.las out.las --k 12 --sigma 1.5
-pointforge --ror in.las out.las --radius 0.5 --k 4
-pointforge --icp scan-a.las scan-b.las merged.laz --iterations 50
-pointforge --region-grow in.laz regions.laz --angle 15 --min-points 50
-pointforge --region-grow vegetation.e57 veg.laz --angle 25 --curvature 0.3
-pointforge --info in.copc.laz
+gnista --convert in.copc.laz out.laz
+gnista --subsample in.laz out.ply --voxel 0.05
+gnista --subsample in.laz out.ply --random 0.25
+gnista --sor in.las out.las --k 12 --sigma 1.5
+gnista --ror in.las out.las --radius 0.5 --k 4
+gnista --icp scan-a.las scan-b.las merged.laz --iterations 50
+gnista --region-grow in.laz regions.laz --angle 15 --min-points 50
+gnista --region-grow vegetation.e57 veg.laz --angle 25 --curvature 0.3
+gnista --info in.copc.laz
 ```
 
 Opening files and rendering images:
@@ -120,11 +120,11 @@ coloured by its RGB attribute when present, otherwise by the ASPRS class
 palette or an elevation ramp.
 
 ```text
-pointforge scan.laz                                  # GUI
-pointforge --demo terrain                            # GUI on a synthetic demo
-pointforge --demo terrain --write out.laz            # export the demo
-pointforge --render in.copc.laz --screenshot out.png # headless render
-pointforge --demo terrain --screenshot docs/terrain.png --size 1280x720 --distance 0.9
+gnista scan.laz                                  # GUI
+gnista --demo terrain                            # GUI on a synthetic demo
+gnista --demo terrain --write out.laz            # export the demo
+gnista --render in.copc.laz --screenshot out.png # headless render
+gnista --demo terrain --screenshot docs/terrain.png --size 1280x720 --distance 0.9
 ```
 
 | Flag | Meaning |
@@ -161,11 +161,11 @@ Requires a Rust toolchain (1.89+) and a Vulkan / Metal / DX12 capable GPU for
 the GUI. The headless CLI runs anywhere.
 
 ```bash
-git clone https://github.com/pointforge/pointforge
-cd pointforge
+git clone https://github.com/Aathmaj/gnista
+cd gnista
 cargo build --release
-./target/release/pointforge                 # workstation
-./target/release/pointforge --info scan.laz # headless
+./target/release/gnista                 # workstation
+./target/release/gnista --info scan.laz # headless
 ```
 
 Linux also needs the usual windowing packages:

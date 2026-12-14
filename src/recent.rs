@@ -111,7 +111,7 @@ fn store_path() -> Option<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
     }?;
-    Some(base.join("pointforge").join("recent.txt"))
+    Some(base.join("gnista").join("recent.txt"))
 }
 
 #[cfg(test)]

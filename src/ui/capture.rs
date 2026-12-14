@@ -62,10 +62,10 @@ pub fn save_viewport_png(project: &Project, size: [u32; 2], path: &Path) -> Resu
     Ok(clouds.len() as u64)
 }
 
-/// Default file name of a capture, e.g. `pointforge-2024-05-01_101500.png`.
+/// Default file name of a capture, e.g. `gnista-2024-05-01_101500.png`.
 pub fn default_name() -> String {
     let now = chrono_like_now();
-    format!("pointforge-{now}.png")
+    format!("gnista-{now}.png")
 }
 
 /// `YYYY-MM-DD_HHMMSS` in local time, without pulling in a date crate.
@@ -102,10 +102,10 @@ mod tests {
     #[test]
     fn default_name_is_a_stamped_png() {
         let name = default_name();
-        assert!(name.starts_with("pointforge-"), "{name}");
+        assert!(name.starts_with("gnista-"), "{name}");
         assert!(name.ends_with(".png"), "{name}");
         let stamp = name
-            .strip_prefix("pointforge-")
+            .strip_prefix("gnista-")
             .and_then(|s| s.strip_suffix(".png"))
             .expect("name has the documented shape");
         // `YYYY-MM-DD_HHMMSS`

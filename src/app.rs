@@ -69,7 +69,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
 ];
 
 /// The eframe application.
-pub struct PointForgeApp {
+pub struct GnistaApp {
     pub project: Project,
     viewport: Viewport,
     pending: Pending,
@@ -93,13 +93,13 @@ pub struct PointForgeApp {
     pending_field: Option<u64>,
 }
 
-impl Default for PointForgeApp {
+impl Default for GnistaApp {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl PointForgeApp {
+impl GnistaApp {
     pub fn new() -> Self {
         Self {
             project: Project::new(),
@@ -251,7 +251,7 @@ impl PointForgeApp {
         let screen = ctx.content_rect();
         let painter = ctx.layer_painter(egui::LayerId::new(
             egui::Order::Foreground,
-            egui::Id::unique("pointforge-drop-hint"),
+            egui::Id::unique("gnista-drop-hint"),
         ));
         painter.rect_filled(
             screen.shrink(10.0),
@@ -292,7 +292,7 @@ impl PointForgeApp {
                         .weak(),
                 );
                 ui.add_space(4.0);
-                egui::Grid::new("pointforge-shortcuts")
+                egui::Grid::new("gnista-shortcuts")
                     .num_columns(2)
                     .striped(true)
                     .spacing([20.0, 4.0])
@@ -544,7 +544,7 @@ impl PointForgeApp {
                     ui.label(RichText::new("Undo Ctrl+Z · Redo Ctrl+Y · Cancel Esc").small());
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new("PointForge").strong().small());
+                    ui.label(RichText::new("Gnista").strong().small());
                 });
             });
         });
@@ -1153,7 +1153,7 @@ fn diag_of(cloud: &Cloud) -> f64 {
     (s[0] * s[0] + s[1] * s[1] + s[2] * s[2]).sqrt().max(1e-6)
 }
 
-impl eframe::App for PointForgeApp {
+impl eframe::App for GnistaApp {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let render_state = frame.wgpu_render_state().cloned();
         self.frame(ui, render_state.as_ref());

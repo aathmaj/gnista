@@ -119,7 +119,7 @@ fn ensure_temp_dir() -> Result<()> {
     if CHECKED.get().is_some() {
         return Ok(());
     }
-    let probe = std::env::temp_dir().join("pointforge-temp-probe");
+    let probe = std::env::temp_dir().join("gnista-temp-probe");
     match std::fs::File::create(&probe) {
         Ok(_) => {
             let _ = std::fs::remove_file(&probe);
@@ -152,7 +152,7 @@ pub fn convert(source: &Path, dest: &Path, max_points_per_node: u32) -> Result<(
     let spill = dest
         .parent()
         .unwrap_or_else(|| Path::new("."))
-        .join("pointforge-spill");
+        .join("gnista-spill");
     std::fs::create_dir_all(&spill).map_err(|e| Error::io(spill.clone(), e))?;
     let result = copc_writer::convert_las_to_copc_streaming(
         source,

@@ -1439,6 +1439,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "gnista"
+version = "0.2.0"
+dependencies = [
+ "ahash",
+ "anyhow",
+ "bytemuck",
+ "clap",
+ "copc-core",
+ "copc-reader",
+ "copc-writer",
+ "e57",
+ "eframe",
+ "egui",
+ "egui-wgpu",
+ "egui_dock",
+ "epaint",
+ "glam 0.34.3",
+ "image",
+ "las 0.11.2",
+ "naga",
+ "nalgebra",
+ "ply-rs",
+ "pollster 0.4.0",
+ "rayon",
+ "rfd",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "wgpu",
+]
+
+[[package]]
 name = "gpu-allocator"
 version = "0.28.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2625,38 +2657,6 @@ dependencies = [
  "fdeflate",
  "flate2",
  "miniz_oxide 0.8.9",
-]
-
-[[package]]
-name = "pointforge"
-version = "0.1.0"
-dependencies = [
- "ahash",
- "anyhow",
- "bytemuck",
- "clap",
- "copc-core",
- "copc-reader",
- "copc-writer",
- "e57",
- "eframe",
- "egui",
- "egui-wgpu",
- "egui_dock",
- "epaint",
- "glam 0.34.3",
- "image",
- "las 0.11.2",
- "naga",
- "nalgebra",
- "ply-rs",
- "pollster 0.4.0",
- "rayon",
- "rfd",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "wgpu",
 ]
 
 [[package]]

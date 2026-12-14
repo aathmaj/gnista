@@ -5,7 +5,7 @@ use std::fmt;
 
 /// An axis-aligned bounding box stored in `f64`.
 ///
-/// All world-space geometry in PointForge is stored in `f64` so that
+/// All world-space geometry in Gnista is stored in `f64` so that
 /// georeferenced scans in UTM coordinates (millions of meters from the origin)
 /// keep sub-millimetre precision.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

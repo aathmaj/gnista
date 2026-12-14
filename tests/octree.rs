@@ -5,13 +5,13 @@
 mod common;
 
 use common::{cube, plane};
-use pointforge::cloud::{Aabb, Cloud, CloudData};
-use pointforge::octree::build::build;
-use pointforge::octree::node::FlatNode;
-use pointforge::octree::query::{PointCloudView, VisibleChunks, query_box, traverse};
-use pointforge::render::camera::Camera;
-use pointforge::render::culling::Frustum;
-use pointforge::scene::{SceneCloud, index_cloud};
+use gnista::cloud::{Aabb, Cloud, CloudData};
+use gnista::octree::build::build;
+use gnista::octree::node::FlatNode;
+use gnista::octree::query::{PointCloudView, VisibleChunks, query_box, traverse};
+use gnista::render::camera::Camera;
+use gnista::render::culling::Frustum;
+use gnista::scene::{SceneCloud, index_cloud};
 
 /// Builds the octree plus its chunks for a cloud.
 fn build_parts(data: &CloudData, max_points: usize) -> (Vec<FlatNode>, Vec<Vec<u32>>) {
@@ -104,7 +104,7 @@ fn node_roundtrips_through_its_binary_record() {
     for node in &nodes {
         let mut buf = Vec::new();
         node.write_le(&mut buf);
-        assert_eq!(buf.len(), pointforge::octree::node::NODE_RECORD_BYTES);
+        assert_eq!(buf.len(), gnista::octree::node::NODE_RECORD_BYTES);
         let back = FlatNode::read_le(&buf).expect("a record we just wrote must parse");
         assert_eq!(format!("{back:?}"), format!("{node:?}"));
     }
@@ -173,7 +173,7 @@ fn frustum_of(camera: &Camera, aspect: f32) -> Frustum {
     let eye = camera.eye();
     let f = camera.forward();
     let u = camera.up();
-    let view = pointforge::render::projection::view(
+    let view = gnista::render::projection::view(
         glam::Vec3::new(eye[0] as f32, eye[1] as f32, eye[2] as f32),
         glam::Vec3::new(f[0] as f32, f[1] as f32, f[2] as f32),
         glam::Vec3::new(u[0] as f32, u[1] as f32, u[2] as f32),
@@ -181,7 +181,7 @@ fn frustum_of(camera: &Camera, aspect: f32) -> Frustum {
     // Orthographic depth bounds keep every node in front of the eye visible.
     let height = camera.distance as f32 * 2.5;
     let proj =
-        pointforge::render::projection::orthographic(height, aspect, -height * 4.0, height * 4.0);
+        gnista::render::projection::orthographic(height, aspect, -height * 4.0, height * 4.0);
     Frustum::from_view_proj(proj * view)
 }
 
@@ -253,15 +253,15 @@ fn perspective_frustum_of(camera: &Camera, aspect: f32) -> Frustum {
     let eye = camera.eye();
     let f = camera.forward();
     let u = camera.up();
-    let view = pointforge::render::projection::view(
+    let view = gnista::render::projection::view(
         glam::Vec3::new(eye[0] as f32, eye[1] as f32, eye[2] as f32),
         glam::Vec3::new(f[0] as f32, f[1] as f32, f[2] as f32),
         glam::Vec3::new(u[0] as f32, u[1] as f32, u[2] as f32),
     );
-    let proj = pointforge::render::projection::perspective(
+    let proj = gnista::render::projection::perspective(
         std::f32::consts::FRAC_PI_3,
         aspect,
-        pointforge::render::projection::NEAR,
+        gnista::render::projection::NEAR,
         camera.distance as f32 * 4.0,
     );
     Frustum::from_view_proj(proj * view)

@@ -172,7 +172,7 @@ impl TaskManager {
             started: Instant::now(),
             error: None,
         });
-        let thread_name = format!("pointforge-job-{id}");
+        let thread_name = format!("gnista-job-{id}");
         let builder = std::thread::Builder::new().name(thread_name);
         let spawned = builder.spawn(move || {
             let result = if worker.is_cancelled() {

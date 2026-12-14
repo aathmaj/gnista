@@ -79,7 +79,7 @@ pub fn import_file(
 /// refined from the layout of the file itself:
 ///
 /// * a header row supplies the roles for the columns the caller left out;
-/// * a comma (or semicolon, tab) separated file that matches the PointForge CSV
+/// * a comma (or semicolon, tab) separated file that matches the Gnista CSV
 ///   export layout keeps its intensity, classification and colour columns.
 fn read_ascii(path: &Path, name: &str, options: &ImportOptions) -> Result<Cloud> {
     let mut ascii = options.ascii.clone();

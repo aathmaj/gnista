@@ -184,7 +184,7 @@ fn write_inner(path: &Path, data: &CloudData) -> las::Result<()> {
     let mut point_format = las::point::Format::new(format_code)?;
     point_format.extra_bytes = 0;
     builder.point_format = point_format;
-    builder.generating_software = format!("PointForge {}", crate::APP_VERSION);
+    builder.generating_software = format!("Gnista {}", crate::APP_VERSION);
 
     // Quantise with a 1 mm scale anchored at the bounding-box corner so the
     // I32 offsets stay small even for UTM-sized scans.

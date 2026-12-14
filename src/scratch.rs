@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 pub fn scratch_root() -> PathBuf {
     let root = std::env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
-        .join(".pointforge-scratch");
+        .join(".gnista-scratch");
     // Callers write straight into the root as well as into `temp_dir`s, so make
     // sure it exists even on a fresh checkout.
     let _ = std::fs::create_dir_all(&root);

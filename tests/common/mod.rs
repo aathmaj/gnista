@@ -6,7 +6,7 @@
 
 #![allow(dead_code)]
 
-use pointforge::cloud::CloudData;
+use gnista::cloud::CloudData;
 
 /// A deterministic SplitMix64 generator; the tests must never depend on the
 /// `rand` crate's stream, only on reproducibility within one build.
@@ -116,6 +116,6 @@ pub fn max_axis_error(a: &CloudData, b: &CloudData) -> f64 {
 }
 
 /// Scratch directory that deletes itself when the test ends.
-pub fn scratch(prefix: &str) -> pointforge::scratch::TempDir {
-    pointforge::scratch::temp_dir(prefix)
+pub fn scratch(prefix: &str) -> gnista::scratch::TempDir {
+    gnista::scratch::temp_dir(prefix)
 }

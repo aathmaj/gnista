@@ -23,7 +23,7 @@ pub enum AsciiColumn {
     Intensity,
     Scalar,
     Classification,
-    /// A point attribute stored by PointForge but not mapped to one of the
+    /// A point attribute stored by Gnista but not mapped to one of the
     /// roles above (return number, GPS time, a lone colour channel).
     Attribute,
     Ignore,
@@ -159,7 +159,7 @@ fn default_mapping(n: usize) -> Vec<AsciiColumn> {
         }
         // Any other layout: intensity first, then the CSV export column
         // order (Intensity, Classification), then everything else as plain
-        // attributes. This keeps every column of a PointForge CSV export in
+        // attributes. This keeps every column of a Gnista CSV export in
         // the right place when the header cannot be read.
         _ => {
             for (slot, column) in out.iter_mut().skip(3).enumerate() {

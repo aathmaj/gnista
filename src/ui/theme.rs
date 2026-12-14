@@ -26,7 +26,7 @@ pub const DANGER: Color32 = Color32::from_rgb(239, 98, 98);
 /// Success colour for completed operations.
 pub const SUCCESS: Color32 = Color32::from_rgb(110, 200, 130);
 
-/// Applies the PointForge look to a context.
+/// Applies the Gnista look to a context.
 pub fn apply(ctx: &egui::Context) {
     let mut visuals = Visuals::dark();
     visuals.override_text_color = Some(Color32::from_rgb(214, 218, 224));
