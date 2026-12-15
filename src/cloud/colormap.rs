@@ -1,5 +1,7 @@
 //! LUT colour ramps for the scalar ramp editor.
 
+use std::sync::{OnceLock, RwLock};
+
 use serde::{Deserialize, Serialize};
 
 /// Available scalar colour ramps.
@@ -13,10 +15,11 @@ pub enum ColorMap {
     Magma,
     Plasma,
     Cividis,
+    Custom,
 }
 
 impl ColorMap {
-    pub const ALL: [ColorMap; 8] = [
+    pub const ALL: [ColorMap; 9] = [
         ColorMap::Viridis,
         ColorMap::Turbo,
         ColorMap::Jet,
@@ -25,6 +28,7 @@ impl ColorMap {
         ColorMap::Magma,
         ColorMap::Plasma,
         ColorMap::Cividis,
+        ColorMap::Custom,
     ];
 
     pub fn name(self) -> &'static str {
@@ -37,23 +41,20 @@ impl ColorMap {
             ColorMap::Magma => "Magma",
             ColorMap::Plasma => "Plasma",
             ColorMap::Cividis => "Cividis",
+            ColorMap::Custom => "Custom",
         }
     }
 
     /// Evaluates the ramp at a normalised position in [0, 1].
     pub fn sample(self, t: f32) -> [u8; 3] {
         let t = t.clamp(0.0, 1.0);
-        let lut = self.lut();
-        let x = t * (lut.len() - 1) as f32;
-        let i = (x.floor() as usize).min(lut.len() - 1);
-        let f = x - i as f32;
-        let j = (i + 1).min(lut.len() - 1);
-        let (a, b) = (lut[i], lut[j]);
-        [
-            lerp_u8(a[0], b[0], f),
-            lerp_u8(a[1], b[1], f),
-            lerp_u8(a[2], b[2], f),
-        ]
+        if self == ColorMap::Custom {
+            let guard = custom_store()
+                .read()
+                .unwrap_or_else(|poison| poison.into_inner());
+            return sample_stops(&guard, t);
+        }
+        sample_stops(self.lut(), t)
     }
 
     fn lut(self) -> &'static [[u8; 3]; 32] {
@@ -66,8 +67,90 @@ impl ColorMap {
             ColorMap::Magma => &MAGMA,
             ColorMap::Plasma => &PLASMA,
             ColorMap::Cividis => &CIVIDIS,
+            ColorMap::Custom => &VIRIDIS,
         }
     }
+}
+
+/// Evaluates an arbitrary stop list at `t` in `[0, 1]`.
+pub fn sample_stops(stops: &[[u8; 3]], t: f32) -> [u8; 3] {
+    if stops.is_empty() {
+        return [200, 200, 200];
+    }
+    if stops.len() == 1 {
+        return stops[0];
+    }
+    let t = t.clamp(0.0, 1.0);
+    let x = t * (stops.len() - 1) as f32;
+    let i = (x.floor() as usize).min(stops.len() - 1);
+    let f = x - i as f32;
+    let j = (i + 1).min(stops.len() - 1);
+    let (a, b) = (stops[i], stops[j]);
+    [
+        lerp_u8(a[0], b[0], f),
+        lerp_u8(a[1], b[1], f),
+        lerp_u8(a[2], b[2], f),
+    ]
+}
+
+const DEFAULT_CUSTOM_STOPS: &[[u8; 3]] = &[
+    [20, 40, 80],
+    [32, 160, 190],
+    [130, 220, 130],
+    [245, 200, 70],
+    [230, 80, 65],
+];
+
+fn custom_store() -> &'static RwLock<Vec<[u8; 3]>> {
+    static STORE: OnceLock<RwLock<Vec<[u8; 3]>>> = OnceLock::new();
+    STORE.get_or_init(|| RwLock::new(load_custom_stops()))
+}
+
+fn custom_ramp_path() -> Option<std::path::PathBuf> {
+    crate::recent::config_dir().map(|d| d.join("custom_ramp.ron"))
+}
+
+fn load_custom_stops() -> Vec<[u8; 3]> {
+    if let Some(path) = custom_ramp_path()
+        && let Ok(text) = std::fs::read_to_string(path)
+        && let Ok(stops) = ron::from_str::<Vec<[u8; 3]>>(&text)
+        && stops.len() >= 2
+    {
+        return stops;
+    }
+    DEFAULT_CUSTOM_STOPS.to_vec()
+}
+
+/// Returns the current stops of [`ColorMap::Custom`].
+pub fn custom_stops() -> Vec<[u8; 3]> {
+    custom_store()
+        .read()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone()
+}
+
+/// Updates [`ColorMap::Custom`] stops (requires at least 2 stops) and persists
+/// them under the user config directory.
+pub fn set_custom_stops(stops: Vec<[u8; 3]>) {
+    if stops.len() < 2 {
+        return;
+    }
+    if let Ok(mut guard) = custom_store().write() {
+        *guard = stops.clone();
+    }
+    if let Some(path) = custom_ramp_path() {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(encoded) = ron::to_string(&stops) {
+            let _ = std::fs::write(path, encoded);
+        }
+    }
+}
+
+/// Resets [`ColorMap::Custom`] back to the default 5-stop palette.
+pub fn reset_custom_stops() {
+    set_custom_stops(DEFAULT_CUSTOM_STOPS.to_vec());
 }
 
 fn lerp_u8(a: u8, b: u8, f: f32) -> u8 {

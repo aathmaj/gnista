@@ -16,7 +16,9 @@ use clap::Parser;
 use crate::cloud::Cloud;
 use crate::error::Error;
 use crate::job::{JobOutcome, Progress};
+use crate::ops::cluster::{ClusterOptions, euclidean_cluster};
 use crate::ops::filters::{radius_outlier_filter, random_subsample, sor_filter, voxel_subsample};
+use crate::ops::ground::{CLASS_GROUND, CLASS_UNCLASSIFIED, GroundFilterOptions, classify_ground};
 use crate::ops::region_grow::{RegionGrowOptions, region_grow};
 use crate::ops::registration::{Transform, icp};
 use crate::ops::slice::{SliceAxis, multi_slice, slice_cloud};
@@ -61,6 +63,18 @@ pub struct Cli {
     /// Region growing segmentation: writes one file per cluster.
     #[arg(long, value_names = ["IN", "OUT"])]
     pub region_grow: Option<Vec<PathBuf>>,
+    /// Euclidean connected-components clustering: writes one file per cluster.
+    #[arg(long, value_names = ["IN", "OUT"])]
+    pub cluster: Option<Vec<PathBuf>>,
+    /// Ground classification filter (writes ASPRS class 2 for ground, 1 for non-ground).
+    #[arg(long, value_names = ["IN", "OUT"])]
+    pub ground_filter: Option<Vec<PathBuf>>,
+    /// Grid cell size for `--ground-filter`, in world units (0 = auto).
+    #[arg(long, default_value_t = 0.0, value_name = "SIZE")]
+    pub grid_size: f64,
+    /// Elevation tolerance above the ground surface for `--ground-filter`.
+    #[arg(long, default_value_t = 0.45, value_name = "M")]
+    pub height_threshold: f64,
     /// Maximum normal deviation between neighbours, in degrees.
     #[arg(long, default_value_t = 15.0, value_name = "DEG")]
     pub angle: f32,
@@ -139,6 +153,8 @@ impl Cli {
             && self.ror.is_none()
             && self.icp.is_none()
             && self.region_grow.is_none()
+            && self.cluster.is_none()
+            && self.ground_filter.is_none()
             && self.slice.is_none()
             && self.info.is_none()
             && self.write.is_none()
@@ -181,6 +197,14 @@ impl Cli {
         if let Some(args) = &self.region_grow {
             let (input, output) = pair(args, "--region-grow")?;
             return self.segment(&input, &output);
+        }
+        if let Some(args) = &self.cluster {
+            let (input, output) = pair(args, "--cluster")?;
+            return self.cluster_cloud(&input, &output);
+        }
+        if let Some(args) = &self.ground_filter {
+            let (input, output) = pair(args, "--ground-filter")?;
+            return self.ground_filter_cloud(&input, &output);
         }
         if let Some(args) = &self.slice {
             let (input, output) = pair(args, "--slice")?;
@@ -364,6 +388,73 @@ impl Cli {
             result.cluster_count,
             result.sizes,
             cloud.len()
+        ))
+    }
+
+    /// Connected-components clustering: one output file per cluster.
+    fn cluster_cloud(&self, input: &Path, output: &Path) -> anyhow::Result<String> {
+        let cloud = self.load(input)?;
+        let progress = Progress::new(1);
+        let opts = ClusterOptions {
+            radius: self.radius.unwrap_or(0.0),
+            min_cluster_size: self.min_points,
+        };
+        let result = euclidean_cluster(&cloud.data, &opts, &progress)?;
+        if result.cluster_count == 0 {
+            bail!(
+                "no cluster reached --min-points {}; try a larger --radius or fewer points",
+                self.min_points
+            );
+        }
+        let mut children = Vec::with_capacity(result.cluster_count);
+        for (label, indices) in result.clusters() {
+            let mut child = cloud.clone();
+            child.data = cloud.data.gather(&indices);
+            child.bounds = child.data.bounds();
+            child.scalar_fields.clear();
+            child.meta.name = format!("cluster {label}");
+            child.touch();
+            children.push(child);
+        }
+        crate::io::export_clouds(output, &children, &Progress::new(1))
+            .with_context(|| format!("writing {}", output.display()))?;
+        let files = if children.len() == 1 {
+            output.display().to_string()
+        } else {
+            format!("{}*", output.display())
+        };
+        Ok(format!(
+            "{} clusters {:?} (radius {:.3}) of {} points -> {files}",
+            result.cluster_count,
+            result.sizes,
+            result.radius_used,
+            cloud.len()
+        ))
+    }
+
+    /// Ground classification filter: writes ASPRS class 2 (ground) and 1 (unclassified).
+    fn ground_filter_cloud(&self, input: &Path, output: &Path) -> anyhow::Result<String> {
+        let mut cloud = self.load(input)?;
+        let progress = Progress::new(1);
+        let opts = GroundFilterOptions {
+            grid_size: self.grid_size,
+            max_height_diff: self.height_threshold,
+            ..Default::default()
+        };
+        let result = classify_ground(&cloud.data, &opts, &progress)?;
+        let classes: Vec<u8> = result
+            .is_ground
+            .iter()
+            .map(|&g| if g { CLASS_GROUND } else { CLASS_UNCLASSIFIED })
+            .collect();
+        cloud.data.classification = Some(classes);
+        cloud.touch();
+        let summary = self.save(&cloud, output)?;
+        Ok(format!(
+            "ground {}/{} (grid {:.2}) -> {summary}",
+            result.ground_count,
+            cloud.len(),
+            result.grid_size_used
         ))
     }
 

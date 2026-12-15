@@ -857,6 +857,7 @@ impl Viewport {
     fn navigate(&mut self, ui: &mut Ui, response: &Response, rect: Rect, project: &mut Project) {
         if !ui.rect_contains_pointer(rect) && !response.dragged() {
             project.cursor = None;
+            project.picked_point = None;
             return;
         }
         let drag = ui.input(|i| i.pointer.delta());
@@ -901,8 +902,11 @@ impl Viewport {
         };
         let local = [pointer.x - rect.left(), pointer.y - rect.top()];
         let viewport = [rect.width().max(1.0), rect.height().max(1.0)];
-        if let Some(hit) = pick_point(project, viewport, local) {
-            project.cursor = Some(hit);
+        if let Some(hit) = pick_point_detail(project, viewport, local) {
+            project.cursor = Some(hit.pos);
+            project.picked_point = Some(hit);
+        } else {
+            project.picked_point = None;
         }
         if self.measure_tool.is_some()
             && response.clicked()
@@ -1024,6 +1028,162 @@ impl Viewport {
             draw_scale_bar(&painter, rect, &project.camera);
             draw_north_arrow(&painter, rect, &project.camera);
         }
+        self.draw_hud(&painter, rect, project);
+    }
+
+    fn draw_hud(&self, painter: &egui::Painter, rect: Rect, project: &Project) {
+        let pad = 10.0;
+        let bg = Color32::from_rgba_unmultiplied(18, 21, 26, 205);
+        let border = Stroke::new(1.0, Color32::from_rgb(48, 55, 68));
+        let font = egui::FontId::proportional(11.5);
+        let mono = egui::FontId::monospace(11.0);
+
+        // Top-left status pill: navigation / tool / projection / EDL.
+        let tool_label: String = if let Some(m) = self.measure_tool {
+            match m {
+                MeasureTool::Point => "Measure: Point",
+                MeasureTool::Segment => "Measure: Distance",
+                MeasureTool::Polyline => "Measure: Polyline",
+                MeasureTool::Angle => "Measure: Angle",
+                MeasureTool::Volume => "Measure: 2.5D Volume",
+            }
+            .to_string()
+        } else {
+            let nav = match project.camera.mode {
+                crate::render::NavigationMode::Orbit => "Orbit",
+                crate::render::NavigationMode::Pan => "Pan",
+                crate::render::NavigationMode::FirstPerson => "Fly",
+            };
+            match self.select_mode {
+                SelectMode::Box => format!("{nav} · Shift+Box"),
+                SelectMode::Lasso => format!("{nav} · Shift+Lasso"),
+            }
+        };
+        let proj_label = match project.camera.projection {
+            crate::render::Projection::Perspective => "Persp",
+            crate::render::Projection::Orthographic => "Ortho",
+        };
+        let edl_label = if project.view.edl.enabled {
+            "EDL"
+        } else {
+            "Flat"
+        };
+        let pill_text = format!("{tool_label}  |  {proj_label}  |  {edl_label}");
+        let galley = painter.layout_no_wrap(pill_text, font.clone(), crate::ui::theme::TEXT);
+        let pill_rect = Rect::from_min_size(
+            Pos2::new(rect.left() + pad, rect.top() + pad),
+            galley.size() + egui::vec2(16.0, 10.0),
+        );
+        painter.rect(pill_rect, 6.0, bg, border, egui::StrokeKind::Inside);
+        painter.galley(
+            pill_rect.min + egui::vec2(8.0, 5.0),
+            galley,
+            crate::ui::theme::TEXT,
+        );
+
+        // Bottom-left scalar colorbar legend when primary cloud uses a scalar ramp.
+        let mut bottom_offset = rect.bottom() - pad;
+        if let Some(id) = project.primary_cloud()
+            && project.tree.is_visible(id)
+            && let Some(RenderColorSpec::Scalar {
+                attribute,
+                map,
+                min,
+                max,
+                ..
+            }) = project.color_spec(id)
+        {
+            let title = if let crate::cloud::ScalarAttribute::Field(idx) = attribute {
+                project
+                    .tree
+                    .cloud(id)
+                    .and_then(|c| c.scalar_fields.get(idx))
+                    .map(|f| f.name.clone())
+                    .unwrap_or_else(|| attribute.label())
+            } else {
+                attribute.label()
+            };
+            let card_w = 210.0;
+            let card_h = 46.0;
+            let card_rect = Rect::from_min_size(
+                Pos2::new(rect.left() + pad, bottom_offset - card_h),
+                egui::vec2(card_w, card_h),
+            );
+            painter.rect(card_rect, 6.0, bg, border, egui::StrokeKind::Inside);
+            painter.text(
+                card_rect.min + egui::vec2(8.0, 6.0),
+                egui::Align2::LEFT_TOP,
+                format!("{title} ({})", map.name()),
+                font.clone(),
+                crate::ui::theme::TEXT,
+            );
+            let bar_rect = Rect::from_min_size(
+                card_rect.min + egui::vec2(8.0, 22.0),
+                egui::vec2(card_w - 16.0, 8.0),
+            );
+            let steps = 32;
+            let step_w = bar_rect.width() / steps as f32;
+            for i in 0..steps {
+                let t = i as f32 / (steps - 1) as f32;
+                let rgb = map.sample(t);
+                let seg = Rect::from_min_size(
+                    Pos2::new(bar_rect.left() + i as f32 * step_w, bar_rect.top()),
+                    egui::vec2(step_w + 0.5, bar_rect.height()),
+                );
+                painter.rect_filled(seg, 0.0, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+            }
+            painter.text(
+                Pos2::new(bar_rect.left(), bar_rect.bottom() + 2.0),
+                egui::Align2::LEFT_TOP,
+                format!("{min:.3}"),
+                mono.clone(),
+                crate::ui::theme::MUTED,
+            );
+            painter.text(
+                Pos2::new(bar_rect.right(), bar_rect.bottom() + 2.0),
+                egui::Align2::RIGHT_TOP,
+                format!("{max:.3}"),
+                mono.clone(),
+                crate::ui::theme::MUTED,
+            );
+            bottom_offset = card_rect.top() - 6.0;
+        }
+
+        // Picked-point attribute inspector card above the legend.
+        if let Some(hit) = &project.picked_point {
+            let mut lines = vec![
+                format!("{}  #{}", hit.cloud_name, hit.index),
+                format!(
+                    "XYZ  {:.3}, {:.3}, {:.3}",
+                    hit.pos[0], hit.pos[1], hit.pos[2]
+                ),
+            ];
+            if let Some(rgb) = hit.rgb {
+                lines.push(format!("RGB  {}, {}, {}", rgb[0], rgb[1], rgb[2]));
+            }
+            if let Some(intensity) = hit.intensity {
+                lines.push(format!("Int  {intensity:.2}"));
+            }
+            if let Some((code, name)) = &hit.classification {
+                lines.push(format!("Cls  {name} ({code})"));
+            }
+            if let Some((name, val)) = &hit.scalar {
+                lines.push(format!("{name}  {val:.4}"));
+            }
+            let text = lines.join("\n");
+            let galley = painter.layout_no_wrap(text, mono, crate::ui::theme::TEXT);
+            let card_size = galley.size() + egui::vec2(16.0, 12.0);
+            let card_rect = Rect::from_min_size(
+                Pos2::new(rect.left() + pad, bottom_offset - card_size.y),
+                card_size,
+            );
+            painter.rect(card_rect, 6.0, bg, border, egui::StrokeKind::Inside);
+            painter.galley(
+                card_rect.min + egui::vec2(8.0, 6.0),
+                galley,
+                crate::ui::theme::TEXT,
+            );
+        }
     }
 
     fn push_callback(
@@ -1066,7 +1226,16 @@ impl Viewport {
 
 /// Nearest point under the cursor across all visible clouds.
 pub fn pick_point(project: &Project, viewport: [f32; 2], cursor: [f32; 2]) -> Option<[f64; 3]> {
-    let mut best: Option<(f64, [f64; 3])> = None;
+    pick_point_detail(project, viewport, cursor).map(|hit| hit.pos)
+}
+
+/// Nearest point under the cursor together with its cloud and attributes.
+pub fn pick_point_detail(
+    project: &Project,
+    viewport: [f32; 2],
+    cursor: [f32; 2],
+) -> Option<crate::project::PickedPoint> {
+    let mut best: Option<(f64, u64, usize, [f64; 3])> = None;
     for scene in &project.scenes {
         if !project.tree.is_visible(scene.cloud.id) {
             continue;
@@ -1099,20 +1268,64 @@ pub fn pick_point(project: &Project, viewport: [f32; 2], cursor: [f32; 2]) -> Op
         let hi = (centre + stride + 1).min(data.len());
         for i in lo..hi {
             let p = [data.x[i], data.y[i], data.z[i]];
+            if !point_clip(&project.view, &p) {
+                continue;
+            }
             if let Some((px, py, depth)) =
                 crate::render::projection::project_point(&project.camera, viewport, p)
             {
                 let d = (px - cursor[0]).powi(2) + (py - cursor[1]).powi(2);
-                if best.as_ref().map(|(bd, _)| d < *bd as f32).unwrap_or(true) {
+                if best
+                    .as_ref()
+                    .map(|(bd, _, _, _)| d < *bd as f32)
+                    .unwrap_or(true)
+                {
                     let _ = depth;
-                    best = Some((d as f64, p));
+                    best = Some((d as f64, scene.cloud.id, i, p));
                 }
             }
         }
     }
-    best.map(|(d, p)| {
-        let _ = d;
-        p
+    let (_, cloud_id, index, pos) = best?;
+    let cloud = project.tree.cloud(cloud_id)?;
+    let rgb = cloud.data.rgb.as_ref().and_then(|v| v.get(index).copied());
+    let intensity = cloud
+        .data
+        .intensity
+        .as_ref()
+        .and_then(|v| v.get(index).copied());
+    let classification = cloud
+        .data
+        .classification
+        .as_ref()
+        .and_then(|v| v.get(index).copied())
+        .map(|code| {
+            let name = cloud
+                .class_table
+                .get(code)
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| format!("Class {code}"));
+            (code, name)
+        });
+    let scalar = match project.color_spec(cloud_id) {
+        Some(RenderColorSpec::Scalar {
+            attribute: crate::cloud::ScalarAttribute::Field(fi),
+            ..
+        }) => cloud
+            .scalar_fields
+            .get(fi)
+            .and_then(|f| f.values.get(index).map(|v| (f.name.clone(), *v))),
+        _ => None,
+    };
+    Some(crate::project::PickedPoint {
+        cloud_id,
+        cloud_name: cloud.meta.name.clone(),
+        index,
+        pos,
+        rgb,
+        intensity,
+        classification,
+        scalar,
     })
 }
 

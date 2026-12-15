@@ -18,125 +18,193 @@ pub fn show(ui: &mut Ui, project: &mut Project) {
     };
     let spec = project.color_spec(id).unwrap_or(RenderColorSpec::Rgb);
 
-    ui.heading(RichText::new(&cloud.meta.name).size(16.0));
-    ui.separator();
+    ui.heading(RichText::new(&cloud.meta.name).size(16.0).strong());
+    ui.add_space(4.0);
 
-    egui::Grid::new(("props", id))
-        .num_columns(2)
-        .spacing([12.0, 4.0])
-        .show(ui, |ui| {
-            row(ui, "Points", &crate::ui::db_tree::human_points(cloud.len()));
-            row(
-                ui,
-                "Source",
-                &cloud
-                    .meta
-                    .source_path
-                    .as_ref()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "in memory".to_string()),
+    crate::ui::theme::card(ui, |ui| {
+        crate::ui::theme::section_title(ui, "Summary");
+        ui.add_space(2.0);
+        egui::Grid::new(("props", id))
+            .num_columns(2)
+            .spacing([12.0, 4.0])
+            .show(ui, |ui| {
+                row(ui, "Points", &crate::ui::db_tree::human_points(cloud.len()));
+                row(
+                    ui,
+                    "Source",
+                    &cloud
+                        .meta
+                        .source_path
+                        .as_ref()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_else(|| "in memory".to_string()),
+                );
+                row(ui, "Bounds min", &fmt3(cloud.bounds.min));
+                row(ui, "Bounds max", &fmt3(cloud.bounds.max));
+                row(ui, "Size", &fmt3(cloud.bounds.size()));
+                row(ui, "Selected", &cloud.selected_count().to_string());
+                row(ui, "Memory", &mb(cloud.memory_bytes()));
+                row(ui, "Revision", &cloud.revision.to_string());
+                if cloud.out_of_core {
+                    row(ui, "Streaming", "coarse levels resident");
+                }
+            });
+    });
+
+    ui.add_space(4.0);
+    crate::ui::theme::card(ui, |ui| {
+        crate::ui::theme::section_title(ui, "Colour & Display");
+        ui.add_space(2.0);
+        colour_editor(ui, project, id, &spec);
+        ui.add_space(4.0);
+        let mut opacity = cloud.meta.opacity;
+        if ui
+            .add(egui::Slider::new(&mut opacity, 0.0..=1.0).text("Opacity"))
+            .on_hover_text("Below 1.0 the cloud is blended over the scene")
+            .changed()
+        {
+            project.set_opacity(id, opacity);
+        }
+    });
+
+    ui.add_space(4.0);
+    crate::ui::theme::card(ui, |ui| {
+        crate::ui::theme::section_title(ui, "Cross-section");
+        ui.add_space(2.0);
+        clip_editor(ui, project, &cloud);
+    });
+
+    ui.add_space(4.0);
+    crate::ui::theme::card(ui, |ui| {
+        crate::ui::theme::section_title(ui, "Attributes");
+        ui.add_space(2.0);
+        let attributes = crate::cloud::available_attributes(&cloud);
+        for attr in attributes {
+            let stats = crate::cloud::stats_for(&cloud, &attr);
+            let bar = stat_line(&stats);
+            let response = ui.selectable_label(
+                matches!(&spec, RenderColorSpec::Scalar { attribute, .. } if *attribute == attr),
+                format!("{}  —  {bar}", attr.label()),
             );
-            row(ui, "Bounds min", &fmt3(cloud.bounds.min));
-            row(ui, "Bounds max", &fmt3(cloud.bounds.max));
-            row(ui, "Size", &fmt3(cloud.bounds.size()));
-            row(ui, "Selected", &cloud.selected_count().to_string());
-            row(ui, "Memory", &mb(cloud.memory_bytes()));
-            row(ui, "Revision", &cloud.revision.to_string());
-            if cloud.out_of_core {
-                row(ui, "Streaming", "coarse levels resident");
-            }
-        });
-
-    ui.separator();
-    ui.label(RichText::new("Colour").strong());
-    colour_editor(ui, project, id, &spec);
-
-    ui.separator();
-    ui.label(RichText::new("Display").strong());
-    let mut opacity = cloud.meta.opacity;
-    if ui
-        .add(egui::Slider::new(&mut opacity, 0.0..=1.0).text("opacity"))
-        .on_hover_text("Below 1.0 the cloud is blended over the scene")
-        .changed()
-    {
-        project.set_opacity(id, opacity);
-    }
-
-    ui.separator();
-    ui.label(RichText::new("Cross-section").strong());
-    clip_editor(ui, project, &cloud);
-
-    ui.separator();
-    ui.label(RichText::new("Attributes").strong());
-    let attributes = crate::cloud::available_attributes(&cloud);
-    for attr in attributes {
-        let stats = crate::cloud::stats_for(&cloud, &attr);
-        let bar = stat_line(&stats);
-        let response = ui.selectable_label(
-            matches!(&spec, RenderColorSpec::Scalar { attribute, .. } if *attribute == attr),
-            format!("{}  —  {bar}", attr.label()),
-        );
-        if response.clicked() {
-            let new_spec = RenderColorSpec::Scalar {
-                attribute: attr.clone(),
-                map: match &spec {
-                    RenderColorSpec::Scalar { map, .. } => *map,
-                    _ => ColorMap::Viridis,
-                },
-                min: stats.p2,
-                max: stats.p98,
-                clamp: true,
-            };
-            if let Some(slot) = project.tree.spec_mut(id) {
-                *slot = new_spec;
+            if response.clicked() {
+                let new_spec = RenderColorSpec::Scalar {
+                    attribute: attr.clone(),
+                    map: match &spec {
+                        RenderColorSpec::Scalar { map, .. } => *map,
+                        _ => ColorMap::Viridis,
+                    },
+                    min: stats.p2,
+                    max: stats.p98,
+                    clamp: true,
+                };
+                if let Some(slot) = project.tree.spec_mut(id) {
+                    *slot = new_spec;
+                }
             }
         }
-    }
+    });
 
-    ui.separator();
-    ui.label(RichText::new("Scalar fields").strong());
-    if cloud.scalar_fields.is_empty() {
-        ui.label(RichText::new("none computed").weak().small());
-    }
-    for (index, field) in cloud.scalar_fields.iter().enumerate() {
-        ui.label(
-            RichText::new(format!(
-                "{index}: {}  [{:.4} .. {:.4}]",
-                field.name, field.min, field.max
-            ))
-            .small(),
-        );
-    }
-
-    ui.separator();
-    ui.label(RichText::new("Classes").strong());
-    let table = &cloud.class_table;
-    for code in 0..=255u8 {
-        let count = cloud
-            .data
-            .classification
-            .as_ref()
-            .map(|c| c.iter().filter(|v| **v == code).count())
-            .unwrap_or(0);
-        if count == 0 {
-            continue;
+    ui.add_space(4.0);
+    crate::ui::theme::card(ui, |ui| {
+        crate::ui::theme::section_title(ui, "Scalar fields");
+        ui.add_space(2.0);
+        if cloud.scalar_fields.is_empty() {
+            ui.label(RichText::new("none computed").weak().small());
         }
-        let label = table
-            .get(code)
-            .map(|c| c.name.clone())
-            .unwrap_or_else(|| format!("Class {code}"));
-        let color = table.color(code);
+        for (index, field) in cloud.scalar_fields.iter().enumerate() {
+            ui.label(
+                RichText::new(format!(
+                    "{index}: {}  [{:.4} .. {:.4}]",
+                    field.name, field.min, field.max
+                ))
+                .small(),
+            );
+        }
+    });
+
+    ui.add_space(4.0);
+    crate::ui::theme::card(ui, |ui| {
         ui.horizontal(|ui| {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-            ui.painter().rect_filled(
-                rect,
-                2.0,
-                egui::Color32::from_rgb(color[0], color[1], color[2]),
-            );
-            ui.label(RichText::new(format!("{label} · {code}")).small());
-            ui.label(RichText::new(format!("{count}")).small().weak());
+            crate::ui::theme::section_title(ui, "Classes");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("Hide all").clicked() {
+                    if let Some(c) = project.tree.cloud_mut(id) {
+                        for entry in &mut c.class_table.classes {
+                            entry.visible = false;
+                        }
+                    }
+                    if let Some(slot) = project.tree.spec_mut(id) {
+                        *slot = RenderColorSpec::Classification {
+                            hide_invisible: true,
+                        };
+                    }
+                    project.touch_cloud(id);
+                }
+                if ui.small_button("Show all").clicked() {
+                    if let Some(c) = project.tree.cloud_mut(id) {
+                        for entry in &mut c.class_table.classes {
+                            entry.visible = true;
+                        }
+                    }
+                    project.touch_cloud(id);
+                }
+            });
         });
-    }
+        ui.add_space(2.0);
+        let mut toggled: Option<(u8, bool)> = None;
+        let table = &cloud.class_table;
+        for code in 0..=255u8 {
+            let count = cloud
+                .data
+                .classification
+                .as_ref()
+                .map(|c| c.iter().filter(|v| **v == code).count())
+                .unwrap_or(0);
+            if count == 0 {
+                continue;
+            }
+            let label = table
+                .get(code)
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| format!("Class {code}"));
+            let color = table.color(code);
+            let mut vis = table.is_visible(code);
+            ui.horizontal(|ui| {
+                if ui.checkbox(&mut vis, "").changed() {
+                    toggled = Some((code, vis));
+                }
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                ui.painter().rect_filled(
+                    rect,
+                    2.0,
+                    egui::Color32::from_rgb(color[0], color[1], color[2]),
+                );
+                ui.label(RichText::new(format!("{label} · {code}")).small());
+                ui.label(RichText::new(format!("{count}")).small().weak());
+            });
+        }
+        if let Some((code, vis)) = toggled {
+            if let Some(c) = project.tree.cloud_mut(id) {
+                c.class_table.ensure(code);
+                if let Some(entry) = c.class_table.classes.iter_mut().find(|e| e.code == code) {
+                    entry.visible = vis;
+                }
+            }
+            if !matches!(
+                project.color_spec(id),
+                Some(RenderColorSpec::Classification {
+                    hide_invisible: true
+                })
+            ) && let Some(slot) = project.tree.spec_mut(id)
+            {
+                *slot = RenderColorSpec::Classification {
+                    hide_invisible: true,
+                };
+            }
+            project.touch_cloud(id);
+        }
+    });
 }
 
 /// Six-plane clipping box: one min/max pair per axis, each with its own
@@ -255,6 +323,65 @@ fn colour_editor(ui: &mut Ui, project: &mut Project, id: u64, spec: &RenderColor
                         }
                     });
             });
+            // Live colour-ramp gradient preview bar.
+            let (bar_rect, _) =
+                ui.allocate_exact_size(egui::vec2(ui.available_width(), 8.0), egui::Sense::hover());
+            let steps = 32;
+            let sw = bar_rect.width() / steps as f32;
+            for i in 0..steps {
+                let c = map.sample(i as f32 / (steps - 1) as f32);
+                let seg = egui::Rect::from_min_size(
+                    egui::Pos2::new(bar_rect.left() + i as f32 * sw, bar_rect.top()),
+                    egui::vec2(sw + 0.5, bar_rect.height()),
+                );
+                ui.painter()
+                    .rect_filled(seg, 0.0, egui::Color32::from_rgb(c[0], c[1], c[2]));
+            }
+            if *map == ColorMap::Custom {
+                let mut stops = crate::cloud::custom_stops();
+                let mut ramp_changed = false;
+                ui.horizontal_wrapped(|ui| {
+                    for (idx, stop) in stops.iter_mut().enumerate() {
+                        if ui
+                            .color_edit_button_srgb(stop)
+                            .on_hover_text(format!("Custom stop #{}", idx + 1))
+                            .changed()
+                        {
+                            ramp_changed = true;
+                        }
+                    }
+                    if stops.len() < 8
+                        && ui
+                            .small_button("+")
+                            .on_hover_text("Add colour stop")
+                            .clicked()
+                    {
+                        stops.push(*stops.last().unwrap_or(&[255, 255, 255]));
+                        ramp_changed = true;
+                    }
+                    if stops.len() > 2
+                        && ui
+                            .small_button("-")
+                            .on_hover_text("Remove last stop")
+                            .clicked()
+                    {
+                        stops.pop();
+                        ramp_changed = true;
+                    }
+                    if ui
+                        .small_button("Reset")
+                        .on_hover_text("Reset custom ramp to default")
+                        .clicked()
+                    {
+                        crate::cloud::reset_custom_stops();
+                        project.touch_cloud(id);
+                    }
+                });
+                if ramp_changed {
+                    crate::cloud::set_custom_stops(stops);
+                    project.touch_cloud(id);
+                }
+            }
             let stats: Option<crate::cloud::ScalarStats> = project.scalar_stats(id, attribute);
             let (lo, hi) = stats.as_ref().map(|s| (s.min, s.max)).unwrap_or((0.0, 1.0));
             let mut a = *min;

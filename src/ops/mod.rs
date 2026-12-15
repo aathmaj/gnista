@@ -4,9 +4,11 @@
 //! cancellable through [`crate::job::Progress`] and covered by unit tests, so the
 //! UI layer only has to translate the results into commands.
 
+pub mod cluster;
 pub mod distance;
 pub mod filters;
 pub mod grid;
+pub mod ground;
 pub mod history;
 pub mod measure;
 pub mod normals;

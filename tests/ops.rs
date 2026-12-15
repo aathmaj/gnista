@@ -401,3 +401,31 @@ fn multi_slice_rejects_bad_parameters() {
     assert!(multi_slice(&data, SliceAxis::X, 1.0, -1.0, &progress()).is_err());
     assert!(multi_slice(&data, SliceAxis::X, 1e-6, 1.0, &progress()).is_err());
 }
+
+#[test]
+fn euclidean_clustering_splits_separated_components() {
+    let mut data = lattice(6, |x, y| [x, y, 0.0]);
+    data.append(&lattice(6, |x, y| [100.0 + x, y, 0.0]));
+    let opts = gnista::ops::cluster::ClusterOptions {
+        radius: 5.0,
+        min_cluster_size: 10,
+    };
+    let result =
+        gnista::ops::cluster::euclidean_cluster(&data, &opts, &progress()).expect("cluster");
+    assert_eq!(result.cluster_count, 2);
+    assert_eq!(result.sizes, vec![36, 36]);
+}
+
+#[test]
+fn ground_filter_separates_ground_and_roof() {
+    let mut data = lattice(10, |x, y| [x, y, 0.0]);
+    data.append(&lattice(4, |x, y| [x * 0.2, y * 0.2, 6.0]));
+    let opts = gnista::ops::ground::GroundFilterOptions {
+        grid_size: 2.5,
+        max_height_diff: 0.5,
+        slope_threshold: 0.3,
+    };
+    let result = gnista::ops::ground::classify_ground(&data, &opts, &progress()).expect("ground");
+    assert_eq!(result.ground_count, 100);
+    assert_eq!(result.non_ground_count, 16);
+}

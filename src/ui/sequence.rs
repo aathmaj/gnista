@@ -30,6 +30,8 @@ pub struct Sequence {
     restore: Vec<(u64, bool)>,
     /// Seconds accumulated since the last frame step.
     clock: f32,
+    /// Set when the user clicks "Export PNGs"; drained by the app shell.
+    pub export_requested: bool,
 }
 
 impl Default for Sequence {
@@ -43,6 +45,7 @@ impl Default for Sequence {
             index: 0,
             restore: Vec::new(),
             clock: 0.0,
+            export_requested: false,
         }
     }
 }
@@ -224,6 +227,16 @@ impl Sequence {
                         .request_repaint_after(std::time::Duration::from_secs_f32(
                             1.0 / self.fps.clamp(MIN_FPS, MAX_FPS),
                         ));
+                }
+            }
+            if self.is_active() || available.len() >= 2 {
+                ui.separator();
+                if ui
+                    .button("Export PNGs…")
+                    .on_hover_text("Render each frame of the sequence to numbered PNG files")
+                    .clicked()
+                {
+                    self.export_requested = true;
                 }
             }
         });

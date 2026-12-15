@@ -8,6 +8,8 @@ use egui::{RichText, Ui};
 
 use crate::cloud::{Cloud, ColorMap, DbTree, RenderColorSpec, ScalarAttribute};
 use crate::job::{JobOutcome, Progress};
+use crate::ops::cluster::{self, ClusterOptions};
+use crate::ops::ground::{self, GroundFilterOptions};
 use crate::ops::region_grow::{self, RegionGrowOptions};
 use crate::project::{LogLevel, MeasureTool, Project};
 use crate::recent::RecentFiles;
@@ -89,9 +91,12 @@ pub struct GnistaApp {
     camera_presets: [Option<Camera>; 3],
     /// Region-growing parameters edited in the Process menu.
     region: RegionGrowOptions,
-    /// Cloud whose `Region` field should drive the colouring once its job
-    /// finished.
-    pending_field: Option<u64>,
+    /// Connected-components clustering parameters edited in the Process menu.
+    cluster: ClusterOptions,
+    /// Ground filter parameters edited in the Process menu.
+    ground: GroundFilterOptions,
+    /// Cloud and field name to auto-colour once its background job finishes.
+    pending_field: Option<(u64, &'static str)>,
     /// Frame-by-frame playback of sibling clouds.
     sequence: Sequence,
     /// Last layout that was written to disk, so a drag saves only once.
@@ -125,6 +130,8 @@ impl GnistaApp {
             turntable_speed: 18.0,
             camera_presets: std::array::from_fn(|_| None),
             region: RegionGrowOptions::default(),
+            cluster: ClusterOptions::default(),
+            ground: GroundFilterOptions::default(),
             pending_field: None,
             sequence: Sequence::default(),
             saved_layout,
@@ -171,6 +178,10 @@ impl GnistaApp {
         self.shortcuts(ctx);
         self.drag_and_drop(ctx);
         self.sequence.tick(&mut self.project, dt);
+        if self.sequence.export_requested {
+            self.sequence.export_requested = false;
+            self.export_sequence_frames();
+        }
         if self.sequence.playing {
             ctx.request_repaint();
         }
@@ -678,6 +689,14 @@ impl GnistaApp {
                     }
                 }
                 ui.separator();
+                let orbit = self.project.camera.mode == NavigationMode::Orbit;
+                if ui.selectable_label(orbit, "Orbit").clicked() {
+                    self.project.camera.mode = NavigationMode::Orbit;
+                }
+                if ui.selectable_label(!orbit, "Fly").clicked() {
+                    self.project.camera.mode = NavigationMode::FirstPerson;
+                }
+                ui.separator();
                 ui.label(RichText::new("Select:").small());
                 let lasso = self.viewport.select_mode == SelectMode::Lasso;
                 if ui.selectable_label(lasso, "Lasso").clicked() {
@@ -687,10 +706,38 @@ impl GnistaApp {
                     self.viewport.select_mode = SelectMode::Box;
                 }
                 ui.separator();
+                ui.label(RichText::new("Measure:").small());
+                for (tool, label) in [
+                    (MeasureTool::Segment, "Dist"),
+                    (MeasureTool::Angle, "Angle"),
+                    (MeasureTool::Volume, "Vol"),
+                ] {
+                    let active = self.viewport.measure_tool == Some(tool);
+                    if ui.selectable_label(active, label).clicked() {
+                        self.viewport.measure_tool = if active { None } else { Some(tool) };
+                    }
+                }
+                ui.separator();
                 ui.add(egui::Slider::new(&mut self.project.view.point_size, 1.0..=10.0).text("pt"));
                 ui.checkbox(&mut self.project.view.edl.enabled, "EDL");
                 ui.separator();
                 ui.menu_button("Process", |ui| self.process_menu(ui));
+                if let Some(id) = self.project.primary_cloud() {
+                    if ui
+                        .small_button("Ground")
+                        .on_hover_text("Classify ground vs. non-ground (ASPRS class 2)")
+                        .clicked()
+                    {
+                        self.spawn_ground_filter(id, self.ground, false);
+                    }
+                    if ui
+                        .small_button("Cluster")
+                        .on_hover_text("Connected-components Euclidean clustering")
+                        .clicked()
+                    {
+                        self.spawn_cluster(id, self.cluster, false);
+                    }
+                }
             });
         });
     }
@@ -791,6 +838,49 @@ impl GnistaApp {
             if ui.button("Segment and split into clouds").clicked() {
                 let opts = self.region;
                 self.spawn_region_grow(id, opts, true);
+                ui.close();
+            }
+        });
+        ui.menu_button("Connected components", |ui| {
+            ui.add(
+                egui::Slider::new(&mut self.cluster.radius, 0.0..=10.0).text("Radius (0 = auto)"),
+            );
+            ui.add(
+                egui::Slider::new(&mut self.cluster.min_cluster_size, 1..=5_000).text("Min points"),
+            );
+            ui.separator();
+            if ui.button("Cluster (Cluster attribute)").clicked() {
+                let opts = self.cluster;
+                self.spawn_cluster(id, opts, false);
+                ui.close();
+            }
+            if ui.button("Cluster and split into clouds").clicked() {
+                let opts = self.cluster;
+                self.spawn_cluster(id, opts, true);
+                ui.close();
+            }
+        });
+        ui.menu_button("Ground filter", |ui| {
+            ui.add(
+                egui::Slider::new(&mut self.ground.grid_size, 0.0..=10.0)
+                    .text("Grid size (0 = auto)"),
+            );
+            ui.add(
+                egui::Slider::new(&mut self.ground.max_height_diff, 0.05..=2.0)
+                    .text("Height tol (m)"),
+            );
+            ui.add(
+                egui::Slider::new(&mut self.ground.slope_threshold, 0.0..=1.5).text("Slope tol"),
+            );
+            ui.separator();
+            if ui.button("Classify ground (ASPRS class 2)").clicked() {
+                let opts = self.ground;
+                self.spawn_ground_filter(id, opts, false);
+                ui.close();
+            }
+            if ui.button("Split ground / non-ground").clicked() {
+                let opts = self.ground;
+                self.spawn_ground_filter(id, opts, true);
                 ui.close();
             }
         });
@@ -981,7 +1071,118 @@ impl GnistaApp {
             Ok(JobOutcome::Replaced(Box::new(out)))
         });
         if !split {
-            self.pending_field = Some(id);
+            self.pending_field = Some((id, region_grow::FIELD_NAME));
+        }
+    }
+
+    /// Clusters a cloud into Euclidean connected components in the background.
+    fn spawn_cluster(&mut self, id: u64, opts: ClusterOptions, split: bool) {
+        let Some(cloud) = self.project.tree.cloud(id).cloned() else {
+            return;
+        };
+        let title = if split {
+            "Connected components (split)"
+        } else {
+            "Connected components"
+        };
+        self.project.tasks.spawn(title, move |progress| {
+            let result = cluster::euclidean_cluster(&cloud.data, &opts, progress)?;
+            progress.check()?;
+            if result.cluster_count == 0 {
+                return Err(crate::error::Error::invalid(
+                    "no cluster reached the minimum point count",
+                ));
+            }
+            if split {
+                let mut out = Vec::with_capacity(result.cluster_count);
+                for (label, indices) in result.clusters() {
+                    let mut child = cloud.clone();
+                    child.data = cloud.data.gather(&indices);
+                    child.bounds = child.data.bounds();
+                    child.scalar_fields.clear();
+                    child.meta.name = format!("{} [cluster {label}]", cloud.meta.name);
+                    child.touch();
+                    out.push(child);
+                }
+                return Ok(JobOutcome::Clouds(out));
+            }
+            let mut out = cloud.clone();
+            out.scalar_fields
+                .retain(|field| field.name != cluster::FIELD_NAME);
+            out.scalar_fields
+                .push(crate::cloud::ScalarField::from_values(
+                    cluster::FIELD_NAME,
+                    result.cluster_values(),
+                ));
+            out.touch();
+            Ok(JobOutcome::Replaced(Box::new(out)))
+        });
+        if !split {
+            self.pending_field = Some((id, cluster::FIELD_NAME));
+        }
+    }
+
+    /// Classifies or splits ground vs. non-ground points in the background.
+    fn spawn_ground_filter(&mut self, id: u64, opts: GroundFilterOptions, split: bool) {
+        let Some(cloud) = self.project.tree.cloud(id).cloned() else {
+            return;
+        };
+        let title = if split {
+            "Ground filter (split)"
+        } else {
+            "Ground filter"
+        };
+        self.project.tasks.spawn(title, move |progress| {
+            let result = ground::classify_ground(&cloud.data, &opts, progress)?;
+            progress.check()?;
+            if split {
+                let mut out = Vec::new();
+                let g_idx = result.ground_indices();
+                if !g_idx.is_empty() {
+                    let mut g = cloud.clone();
+                    g.data = cloud.data.gather(&g_idx);
+                    g.bounds = g.data.bounds();
+                    g.meta.name = format!("{} [ground]", cloud.meta.name);
+                    g.touch();
+                    out.push(g);
+                }
+                let ng_idx = result.non_ground_indices();
+                if !ng_idx.is_empty() {
+                    let mut ng = cloud.clone();
+                    ng.data = cloud.data.gather(&ng_idx);
+                    ng.bounds = ng.data.bounds();
+                    ng.meta.name = format!("{} [non-ground]", cloud.meta.name);
+                    ng.touch();
+                    out.push(ng);
+                }
+                return Ok(JobOutcome::Clouds(out));
+            }
+            let mut out = cloud.clone();
+            out.data.classification = Some(
+                result
+                    .is_ground
+                    .iter()
+                    .map(|&g| {
+                        if g {
+                            ground::CLASS_GROUND
+                        } else {
+                            ground::CLASS_UNCLASSIFIED
+                        }
+                    })
+                    .collect(),
+            );
+            out.scalar_fields
+                .retain(|field| field.name != ground::FIELD_NAME);
+            out.scalar_fields
+                .push(crate::cloud::ScalarField::from_values(
+                    ground::FIELD_NAME,
+                    result.ground_values(),
+                ));
+            out.touch();
+            Ok(JobOutcome::Replaced(Box::new(out)))
+        });
+        if !split {
+            self.pending_field = Some((id, ground::FIELD_NAME));
         }
     }
 
@@ -1057,7 +1258,7 @@ impl GnistaApp {
 
     /// Colours a cloud by the scalar field its background job just produced.
     fn show_pending_field(&mut self) {
-        let Some(id) = self.pending_field else {
+        let Some((id, field_name)) = self.pending_field else {
             return;
         };
         let Some(cloud) = self.project.tree.cloud(id) else {
@@ -1067,7 +1268,7 @@ impl GnistaApp {
         let Some(index) = cloud
             .scalar_fields
             .iter()
-            .position(|field| field.name == region_grow::FIELD_NAME)
+            .position(|field| field.name == field_name)
         else {
             return;
         };
@@ -1084,6 +1285,48 @@ impl GnistaApp {
             *slot = spec;
         }
         self.pending_field = None;
+    }
+
+    /// Exports each frame of the current sequence to numbered PNGs in a chosen folder.
+    fn export_sequence_frames(&mut self) {
+        let mut dialog = rfd::FileDialog::new();
+        if let Some(dir) = &self.last_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(folder) = dialog.pick_folder() else {
+            return;
+        };
+        self.last_dir = Some(folder.clone());
+        if !self.sequence.is_active() {
+            self.sequence.start(&mut self.project);
+        }
+        let count = self.sequence.frames().len();
+        if count < 2 {
+            return;
+        }
+        let rect = self.viewport.dock.view_rect;
+        let size = crate::ui::capture::clamp_size(rect.width(), rect.height());
+        let was_playing = self.sequence.playing;
+        self.sequence.playing = false;
+        let mut saved = 0usize;
+        for idx in 0..count {
+            if idx > 0 {
+                self.sequence.step(&mut self.project, 1);
+            }
+            let out_path = folder.join(format!("frame_{idx:04}.png"));
+            match crate::ui::capture::save_viewport_png(&self.project, size, &out_path) {
+                Ok(_) => saved += 1,
+                Err(err) => {
+                    self.project.report("Sequence export failed", &err);
+                    break;
+                }
+            }
+        }
+        self.sequence.playing = was_playing;
+        self.project.log_success(format!(
+            "Exported {saved}/{count} sequence frames to {}",
+            folder.display()
+        ));
     }
 
     fn spawn_scalar(&mut self, title: &str, id: u64, kind: ScalarKind) {

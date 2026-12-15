@@ -13,7 +13,7 @@ pub use bounds::Aabb;
 pub use classification::{ClassTable, ClassificationClass};
 pub use cloud::{Cloud, CloudMeta, CloudSource, default_opacity};
 pub use color_spec::{ColorVariant, RenderColorSpec, ScalarAttribute, ScalarField};
-pub use colormap::ColorMap;
+pub use colormap::{ColorMap, custom_stops, reset_custom_stops, set_custom_stops};
 pub use data::{CloudData, Rgb};
 pub use shading::{
     ColoringData, HIST_BINS, ScalarStats, available_attributes, build_class_lut, build_lut,

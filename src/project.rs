@@ -49,6 +49,19 @@ pub struct Notice {
 /// Maximum number of console lines kept in memory.
 pub const CONSOLE_CAPACITY: usize = 2_000;
 
+/// Attributes of a picked or hovered point in the 3D viewport.
+#[derive(Clone, Debug)]
+pub struct PickedPoint {
+    pub cloud_id: u64,
+    pub cloud_name: String,
+    pub index: usize,
+    pub pos: [f64; 3],
+    pub rgb: Option<[u8; 3]>,
+    pub intensity: Option<f32>,
+    pub classification: Option<(u8, String)>,
+    pub scalar: Option<(String, f32)>,
+}
+
 /// Everything a panel can read or change.
 pub struct Project {
     pub tree: DbTree,
@@ -66,6 +79,8 @@ pub struct Project {
     pub vram_budget: u64,
     /// Cursor position under the mouse in the viewport, in `f64` world units.
     pub cursor: Option<[f64; 3]>,
+    /// Detailed attributes of the point currently under the cursor.
+    pub picked_point: Option<PickedPoint>,
     /// Last command run, used for status-bar hints and repeat actions.
     pub last_status: String,
     /// Points per octree leaf chunk for new imports.
@@ -101,6 +116,7 @@ impl Project {
             view: ViewSettings::default(),
             vram_budget: VRAM_BUDGET_DEFAULT,
             cursor: None,
+            picked_point: None,
             last_status: "Ready".to_string(),
             voxel_points: DEFAULT_VOXEL_POINTS,
             import_options: ImportOptions::default(),
