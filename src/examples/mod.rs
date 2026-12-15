@@ -4,10 +4,10 @@
 //! code path the viewer cares about (RGB, intensity, ASPRS classes, topo-bathymetry,
 //! multi-return airborne scans, multi-scan E57 and the ASCII importer).
 //!
-//! `sandbox/gnista_sandbox.rs` writes those clouds to disk for the examples,
-//! and `tests/fixtures.rs` renders them headlessly with [`Snapshot`] so the
-//! shaders, the octree traversal and the EDL pass are covered by CI without a
-//! window.
+//! The checked-in files in `examples/data/` were written by these generators
+//! (`gnista --demo <name> --write <file>`, seed 7), and the headless render
+//! tests in `examples::gpu` draw them with [`Snapshot`], so the shaders, the
+//! octree traversal and the EDL pass are covered without a window.
 
 use serde::{Deserialize, Serialize};
 

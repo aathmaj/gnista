@@ -167,11 +167,16 @@ gnista --demo terrain --screenshot docs/terrain.png --size 1280x720 --distance 0
 | `--slice-thickness <size>` | Slab thickness (defaults to the step, so slabs touch) |
 | `--voxel <size>` | Voxel size for `--subsample` |
 
-`examples/data/` ships reference scans used by the tests and screenshots:
+`examples/data/` ships reference scenes used by the tests and screenshots. They
+are **synthetic**: every file is produced by Gnista's own deterministic demo
+generators and written through the project's own writers (seed `7`), not
+third-party survey data — regenerate or extend them any time with
+`--demo <name> --write <file>`. The UTM-like coordinates on `terrain.copc.laz`
+exist to exercise `f64` relative-to-eye rendering.
 
 | File | Points | Notes |
 | --- | --- | --- |
-| `terrain.copc.laz` | 60 000 | real COPC file, UTM-like coordinates (~5e5, 4.1e6) |
+| `terrain.copc.laz` | 60 000 | COPC/LAZ round-trip, UTM-like coordinates (~5e5, 4.1e6) |
 | `two-scans-1.laz` / `-2.laz` | 30 000 each | overlapping scans for ICP |
 | `building.ply` | 40 000 | facade, binary PLY with RGB |
 | `vegetation.e57` | 70 000 | multi-return airborne scan |
