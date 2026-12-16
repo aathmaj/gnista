@@ -5,6 +5,7 @@ pub mod capture;
 pub mod console;
 pub mod data_views;
 pub mod db_tree;
+pub mod flight;
 pub mod properties;
 pub mod samples;
 pub mod sequence;

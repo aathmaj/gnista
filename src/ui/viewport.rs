@@ -206,11 +206,16 @@ fn uploaded_snapshot(cloud: &CloudSnapshot) -> UploadedCloud {
     UploadedCloud::from_parts(cloud.id, cloud.origin, data, Vec::new()).with_opacity(cloud.opacity)
 }
 
+/// Secondary renderer slot used by the right pane in dual-viewport split comparison.
+#[derive(Default)]
+pub struct SecondaryRendererSlot(pub RendererSlot);
+
 /// Paint callback handed to egui.
 pub struct ViewportCallback {
     snapshot: Arc<ViewSnapshot>,
     stats: Arc<Mutex<FrameStats>>,
     plan: Arc<PlanSlot>,
+    secondary: bool,
 }
 
 impl CallbackTrait for ViewportCallback {
@@ -222,7 +227,14 @@ impl CallbackTrait for ViewportCallback {
         _encoder: &mut wgpu::CommandEncoder,
         resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        let Some(slot) = resources.get_mut::<RendererSlot>() else {
+        let slot = if self.secondary {
+            resources
+                .get_mut::<SecondaryRendererSlot>()
+                .map(|s| &mut s.0)
+        } else {
+            resources.get_mut::<RendererSlot>()
+        };
+        let Some(slot) = slot else {
             return Vec::new();
         };
         let snapshot = Arc::clone(&self.snapshot);
@@ -288,13 +300,15 @@ impl CallbackTrait for ViewportCallback {
         pass: &mut wgpu::RenderPass<'static>,
         resources: &CallbackResources,
     ) {
-        let Some(slot) = resources.get::<RendererSlot>() else {
+        let slot = if self.secondary {
+            resources.get::<SecondaryRendererSlot>().map(|s| &s.0)
+        } else {
+            resources.get::<RendererSlot>()
+        };
+        let Some(slot) = slot else {
             return;
         };
-        let Some(plan_slot) = resources.get::<PlanSlot>() else {
-            return;
-        };
-        let Ok(plan_guard) = plan_slot.plan.lock() else {
+        let Ok(plan_guard) = self.plan.plan.lock() else {
             return;
         };
         let Some((owner, plan)) = plan_guard.as_ref() else {
@@ -427,12 +441,27 @@ pub fn snapshot(
     viewport: [f32; 2],
     target_format: wgpu::TextureFormat,
 ) -> ViewSnapshot {
+    snapshot_filtered(project, cache, viewport, target_format, None)
+}
+
+/// Gathers visible clouds (or a single `only_cloud` for split comparison) into a snapshot.
+pub fn snapshot_filtered(
+    project: &Project,
+    cache: &mut Vec<(u64, PackedCloud)>,
+    viewport: [f32; 2],
+    target_format: wgpu::TextureFormat,
+    only_cloud: Option<u64>,
+) -> ViewSnapshot {
     let mut clouds = Vec::new();
     let mut live: Vec<u64> = Vec::with_capacity(project.scenes.len());
     for scene in &project.scenes {
         let id = scene.cloud.id;
         live.push(id);
-        if !project.tree.is_visible(id) {
+        if let Some(target_id) = only_cloud {
+            if id != target_id {
+                continue;
+            }
+        } else if !project.tree.is_visible(id) {
             continue;
         }
         let spec = project.color_spec(id).unwrap_or(RenderColorSpec::Rgb);
@@ -1203,9 +1232,74 @@ impl Viewport {
             if renderer.callback_resources.get::<RendererSlot>().is_none() {
                 renderer.callback_resources.insert(RendererSlot::default());
             }
+            if renderer
+                .callback_resources
+                .get::<SecondaryRendererSlot>()
+                .is_none()
+            {
+                renderer
+                    .callback_resources
+                    .insert(SecondaryRendererSlot::default());
+            }
             if renderer.callback_resources.get::<PlanSlot>().is_none() {
                 renderer.callback_resources.insert(PlanSlot::default());
             }
+        }
+        if project.split_compare.enabled {
+            let ids = project.tree.ids();
+            let left_id = project
+                .split_compare
+                .left_id
+                .or_else(|| ids.first().copied());
+            let right_id = project
+                .split_compare
+                .right_id
+                .or_else(|| ids.get(1).copied())
+                .or(left_id);
+            let mid_x = rect.center().x;
+            let left_rect = Rect::from_min_max(rect.min, Pos2::new(mid_x - 1.0, rect.bottom()));
+            let right_rect = Rect::from_min_max(Pos2::new(mid_x + 1.0, rect.top()), rect.max);
+
+            let left_snap = Arc::new(snapshot_filtered(
+                project,
+                &mut self.cache,
+                [left_rect.width().max(1.0), left_rect.height().max(1.0)],
+                render_state.target_format,
+                left_id,
+            ));
+            let right_snap = Arc::new(snapshot_filtered(
+                project,
+                &mut self.cache,
+                [right_rect.width().max(1.0), right_rect.height().max(1.0)],
+                render_state.target_format,
+                right_id,
+            ));
+            ui.painter().add(egui_wgpu::Callback::new_paint_callback(
+                left_rect,
+                ViewportCallback {
+                    snapshot: left_snap,
+                    stats: Arc::clone(&self.stats),
+                    plan: Arc::clone(&self.plan_slot),
+                    secondary: false,
+                },
+            ));
+            ui.painter().add(egui_wgpu::Callback::new_paint_callback(
+                right_rect,
+                ViewportCallback {
+                    snapshot: right_snap,
+                    stats: Arc::clone(&self.stats),
+                    plan: Arc::new(PlanSlot::default()),
+                    secondary: true,
+                },
+            ));
+            ui.painter().line_segment(
+                [
+                    Pos2::new(mid_x, rect.top()),
+                    Pos2::new(mid_x, rect.bottom()),
+                ],
+                Stroke::new(2.0, crate::ui::theme::ACCENT),
+            );
+            return;
         }
         let viewport = [rect.width().max(1.0), rect.height().max(1.0)];
         let snapshot = Arc::new(snapshot(
@@ -1218,6 +1312,7 @@ impl Viewport {
             snapshot,
             stats: Arc::clone(&self.stats),
             plan: Arc::clone(&self.plan_slot),
+            secondary: false,
         };
         ui.painter()
             .add(egui_wgpu::Callback::new_paint_callback(rect, callback));

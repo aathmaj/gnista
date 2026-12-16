@@ -10,6 +10,7 @@ use crate::cloud::{Cloud, ColorMap, DbTree, RenderColorSpec, ScalarAttribute};
 use crate::job::{JobOutcome, Progress};
 use crate::ops::cluster::{self, ClusterOptions};
 use crate::ops::ground::{self, GroundFilterOptions};
+use crate::ops::m3c2::{self, M3c2Options};
 use crate::ops::region_grow::{self, RegionGrowOptions};
 use crate::project::{LogLevel, MeasureTool, Project};
 use crate::recent::RecentFiles;
@@ -99,6 +100,8 @@ pub struct GnistaApp {
     pending_field: Option<(u64, &'static str)>,
     /// Frame-by-frame playback of sibling clouds.
     sequence: Sequence,
+    /// Skeleton-based camera flight line / station keyframes.
+    flight: crate::ui::flight::FlightPath,
     /// Last layout that was written to disk, so a drag saves only once.
     saved_layout: Option<String>,
 }
@@ -134,6 +137,7 @@ impl GnistaApp {
             ground: GroundFilterOptions::default(),
             pending_field: None,
             sequence: Sequence::default(),
+            flight: crate::ui::flight::FlightPath::default(),
             saved_layout,
         }
     }
@@ -182,7 +186,12 @@ impl GnistaApp {
             self.sequence.export_requested = false;
             self.export_sequence_frames();
         }
-        if self.sequence.playing {
+        self.flight.tick(&mut self.project, dt);
+        if self.flight.export_requested {
+            self.flight.export_requested = false;
+            self.export_flight_frames();
+        }
+        if self.sequence.playing || self.flight.playing {
             ctx.request_repaint();
         }
         if let Some((id, mode)) = self.project.slice_request.take() {
@@ -220,6 +229,11 @@ impl GnistaApp {
         if self.sequence.show || self.sequence.is_active() {
             egui::Panel::bottom("sequence").show(ui, |ui| {
                 self.sequence.ui(ui, &mut self.project);
+            });
+        }
+        if self.flight.show || self.flight.playing {
+            egui::Panel::bottom("flight").show(ui, |ui| {
+                self.flight.ui(ui, &mut self.project);
             });
         }
         self.save_layout_if_changed(ctx);
@@ -467,6 +481,11 @@ impl GnistaApp {
         }
         ui.separator();
         ui.checkbox(&mut self.sequence.show, "Sequence bar");
+        ui.checkbox(&mut self.flight.show, "Flight line");
+        ui.checkbox(
+            &mut self.project.split_compare.enabled,
+            "Split-screen compare",
+        );
         ui.menu_button("Workspace panes", |ui| {
             let mut dock = self.viewport.dock.dock.clone();
             let mut changed = false;
@@ -720,6 +739,7 @@ impl GnistaApp {
                 ui.separator();
                 ui.add(egui::Slider::new(&mut self.project.view.point_size, 1.0..=10.0).text("pt"));
                 ui.checkbox(&mut self.project.view.edl.enabled, "EDL");
+                ui.checkbox(&mut self.project.split_compare.enabled, "Split");
                 ui.separator();
                 ui.menu_button("Process", |ui| self.process_menu(ui));
                 if let Some(id) = self.project.primary_cloud() {
@@ -811,10 +831,80 @@ impl GnistaApp {
                     self.spawn_c2c(id, other);
                     ui.close();
                 }
+                if ui.button(format!("M3C2 against {name}")).clicked() {
+                    self.spawn_m3c2(id, other);
+                    ui.close();
+                }
+                if ui.button(format!("C2M (2.5D) against {name}")).clicked() {
+                    self.spawn_c2m_cloud(id, other);
+                    ui.close();
+                }
                 if ui.button(format!("ICP align to {name}")).clicked() {
                     self.spawn_icp(id, other);
                     ui.close();
                 }
+            }
+            ui.separator();
+            if ui.button("C2M against OBJ/STL mesh…").clicked() {
+                if let Some(mesh_path) = rfd::FileDialog::new()
+                    .add_filter("Mesh", &["obj", "stl"])
+                    .pick_file()
+                {
+                    self.spawn_c2m_file(id, mesh_path);
+                }
+                ui.close();
+            }
+        });
+        ui.menu_button("Mesh / Raster", |ui| {
+            if ui.button("Reconstruct 2.5D Mesh (OBJ)…").clicked() {
+                if let Some(cloud) = self.project.tree.cloud(id)
+                    && let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Wavefront OBJ", &["obj"])
+                        .set_file_name("surface.obj")
+                        .save_file()
+                {
+                    let progress = Progress::new(1);
+                    match crate::ops::mesh::reconstruct_25d_mesh(&cloud.data, 0.0, &progress)
+                        .and_then(|m| {
+                            crate::ops::mesh::save_obj(&path, &m).map(|()| m.triangles.len())
+                        }) {
+                        Ok(tris) => self.project.log_success(format!(
+                            "Exported 2.5D mesh ({tris} triangles) to {}",
+                            path.display()
+                        )),
+                        Err(e) => self.project.report("2.5D mesh export failed", &e),
+                    }
+                }
+                ui.close();
+            }
+            if ui.button("Export DEM Heightmap (PNG)…").clicked() {
+                self.export_dem_dialog(id, false);
+                ui.close();
+            }
+            if ui.button("Export Hillshade (PNG)…").clicked() {
+                self.export_dem_dialog(id, true);
+                ui.close();
+            }
+            if ui.button("Export Contours (DXF)…").clicked() {
+                if let Some(cloud) = self.project.tree.cloud(id)
+                    && let Some(path) = rfd::FileDialog::new()
+                        .add_filter("DXF", &["dxf"])
+                        .set_file_name("contours.dxf")
+                        .save_file()
+                {
+                    match crate::ops::raster::build_dem(&cloud.data, 0.0).and_then(|dem| {
+                        let interval = ((dem.max_z - dem.min_z) / 15.0).max(0.25);
+                        let segs = crate::ops::raster::extract_contours(&dem, interval)?;
+                        crate::ops::raster::export_contours_dxf(&segs, &path).map(|()| segs.len())
+                    }) {
+                        Ok(n) => self.project.log_success(format!(
+                            "Exported {n} contour segments to {}",
+                            path.display()
+                        )),
+                        Err(e) => self.project.report("Contour export failed", &e),
+                    }
+                }
+                ui.close();
             }
         });
         ui.menu_button("Region growing", |ui| {
@@ -1327,6 +1417,148 @@ impl GnistaApp {
             "Exported {saved}/{count} sequence frames to {}",
             folder.display()
         ));
+    }
+
+    fn export_flight_frames(&mut self) {
+        if self.flight.keyframes.len() < 2 {
+            return;
+        }
+        let mut dialog = rfd::FileDialog::new();
+        if let Some(dir) = &self.last_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(folder) = dialog.pick_folder() else {
+            return;
+        };
+        self.last_dir = Some(folder.clone());
+        let rect = self.viewport.dock.view_rect;
+        let size = crate::ui::capture::clamp_size(rect.width(), rect.height());
+        let total_frames = ((self.flight.duration_secs * 24.0).round() as usize).clamp(2, 1440);
+        let saved_cam = self.project.camera.clone();
+        let mut saved = 0usize;
+        for idx in 0..total_frames {
+            let u = idx as f32 / (total_frames - 1) as f32;
+            if let Some(cam) = self.flight.sample_camera(u, &saved_cam) {
+                self.project.camera = cam;
+            }
+            let out_path = folder.join(format!("flight_{idx:04}.png"));
+            match crate::ui::capture::save_viewport_png(&self.project, size, &out_path) {
+                Ok(_) => saved += 1,
+                Err(err) => {
+                    self.project.report("Flight export failed", &err);
+                    break;
+                }
+            }
+        }
+        self.project.camera = saved_cam;
+        self.project.log_success(format!(
+            "Exported {saved}/{total_frames} flight frames to {}",
+            folder.display()
+        ));
+    }
+
+    fn export_dem_dialog(&mut self, id: u64, hillshade: bool) {
+        let Some(cloud) = self.project.tree.cloud(id) else {
+            return;
+        };
+        let default_name = if hillshade {
+            "hillshade.png"
+        } else {
+            "dem.png"
+        };
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("PNG", &["png"])
+            .set_file_name(default_name)
+            .save_file()
+        else {
+            return;
+        };
+        match crate::ops::raster::build_dem(&cloud.data, 0.0)
+            .and_then(|dem| crate::ops::raster::export_dem_png(&dem, &path, hillshade))
+        {
+            Ok(()) => self
+                .project
+                .log_success(format!("Exported raster to {}", path.display())),
+            Err(e) => self.project.report("Raster export failed", &e),
+        }
+    }
+
+    fn spawn_m3c2(&mut self, a: u64, b: u64) {
+        let (Some(ref_cloud), Some(cmp_cloud)) = (
+            self.project.tree.cloud(a).cloned(),
+            self.project.tree.cloud(b).cloned(),
+        ) else {
+            return;
+        };
+        self.project.tasks.spawn("M3C2 change", move |progress| {
+            let res = m3c2::m3c2_distance(
+                &ref_cloud.data,
+                &cmp_cloud.data,
+                &M3c2Options::default(),
+                progress,
+            )?;
+            let mut out = ref_cloud.clone();
+            out.scalar_fields
+                .retain(|f| f.name != m3c2::FIELD_DIST && f.name != m3c2::FIELD_UNCERTAINTY);
+            out.scalar_fields
+                .push(crate::cloud::ScalarField::from_values(
+                    m3c2::FIELD_DIST,
+                    res.finite_distances(),
+                ));
+            out.scalar_fields
+                .push(crate::cloud::ScalarField::from_values(
+                    m3c2::FIELD_UNCERTAINTY,
+                    res.finite_uncertainty(),
+                ));
+            out.touch();
+            Ok(JobOutcome::Replaced(Box::new(out)))
+        });
+        self.pending_field = Some((a, m3c2::FIELD_DIST));
+    }
+
+    fn spawn_c2m_cloud(&mut self, a: u64, b: u64) {
+        let (Some(cloud), Some(ref_cloud)) = (
+            self.project.tree.cloud(a).cloned(),
+            self.project.tree.cloud(b).cloned(),
+        ) else {
+            return;
+        };
+        self.project.tasks.spawn("C2M distance", move |progress| {
+            let mesh = crate::ops::mesh::reconstruct_25d_mesh(&ref_cloud.data, 0.0, progress)?;
+            let dists = crate::ops::mesh::c2m_distance(&cloud.data, &mesh, true, progress)?;
+            let mut out = cloud.clone();
+            out.scalar_fields
+                .retain(|f| f.name != crate::ops::mesh::FIELD_C2M);
+            out.scalar_fields
+                .push(crate::cloud::ScalarField::from_values(
+                    crate::ops::mesh::FIELD_C2M,
+                    dists,
+                ));
+            out.touch();
+            Ok(JobOutcome::Replaced(Box::new(out)))
+        });
+        self.pending_field = Some((a, crate::ops::mesh::FIELD_C2M));
+    }
+
+    fn spawn_c2m_file(&mut self, a: u64, mesh_path: std::path::PathBuf) {
+        let Some(cloud) = self.project.tree.cloud(a).cloned() else {
+            return;
+        };
+        self.project.tasks.spawn("C2M distance", move |progress| {
+            let mesh = crate::ops::mesh::load_mesh(&mesh_path)?;
+            let dists = crate::ops::mesh::c2m_distance(&cloud.data, &mesh, true, progress)?;
+            let mut out = cloud.clone();
+            out.scalar_fields
+                .retain(|f| f.name != crate::ops::mesh::FIELD_C2M);
+            out.scalar_fields
+                .push(crate::cloud::ScalarField::from_values(
+                    crate::ops::mesh::FIELD_C2M,
+                    dists,
+                ));
+            out.touch();
+            Ok(JobOutcome::Replaced(Box::new(out)))
+        });
+        self.pending_field = Some((a, crate::ops::mesh::FIELD_C2M));
     }
 
     fn spawn_scalar(&mut self, title: &str, id: u64, kind: ScalarKind) {

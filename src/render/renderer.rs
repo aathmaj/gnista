@@ -398,6 +398,7 @@ pub fn plan_frame(
 }
 /** WGSL shader shared by the EDL depth and colour passes. */
 pub const SHADER: &str = include_str!("points.wgsl");
+pub const OIT_SHADER: &str = include_str!("oit.wgsl");
 
 struct CloudBinding {
     buffer: wgpu::Buffer,
@@ -415,6 +416,15 @@ pub struct PointRenderer {
     /// Splat pipeline for the depth-only EDL pre-pass: no colour target and a
     /// depth attachment, which wgpu treats as a *different* pass shape.
     depth_pipeline: wgpu::RenderPipeline,
+    /// Weighted Blended OIT accumulation pipeline for translucent clouds.
+    oit_accum_pipeline: wgpu::RenderPipeline,
+    /// Fullscreen Weighted Blended OIT composite pipeline.
+    oit_composite_pipeline: wgpu::RenderPipeline,
+    oit_layout: wgpu::BindGroupLayout,
+    oit_bind_group: wgpu::BindGroup,
+    oit_accum_view: wgpu::TextureView,
+    oit_reveal_view: wgpu::TextureView,
+    oit_size: [u32; 2],
     frame_uniforms: wgpu::Buffer,
     frame_bind_group: wgpu::BindGroup,
     /// Cloud uniforms as an array of fixed-size slots, addressed per draw with
@@ -601,11 +611,149 @@ impl PointRenderer {
                 bias: wgpu::DepthBiasState::default(),
             }),
         );
+        let oit_accum_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("gnista-oit-accum"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: VERTEX_BYTES as u64,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &[
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Float32x3,
+                            offset: 0,
+                            shader_location: 0,
+                        },
+                        wgpu::VertexAttribute {
+                            format: wgpu::VertexFormat::Unorm8x4,
+                            offset: 12,
+                            shader_location: 1,
+                        },
+                    ],
+                })],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_oit_accum"),
+                targets: &[
+                    Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba16Float,
+                        blend: Some(wgpu::BlendState {
+                            color: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::One,
+                                dst_factor: wgpu::BlendFactor::One,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                            alpha: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::One,
+                                dst_factor: wgpu::BlendFactor::One,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                    Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::R8Unorm,
+                        blend: Some(wgpu::BlendState {
+                            color: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::Zero,
+                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                            alpha: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::Zero,
+                                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                ],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let oit_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("gnista-oit-layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
+        let oit_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("gnista-oit-wgsl"),
+            source: wgpu::ShaderSource::Wgsl(OIT_SHADER.into()),
+        });
+        let oit_comp_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("gnista-oit-comp-layout"),
+            bind_group_layouts: &[Some(&oit_layout)],
+            immediate_size: 0,
+        });
+        let oit_composite_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("gnista-oit-composite"),
+                layout: Some(&oit_comp_layout),
+                vertex: wgpu::VertexState {
+                    module: &oit_shader,
+                    entry_point: Some("vs_oit"),
+                    buffers: &[],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &oit_shader,
+                    entry_point: Some("fs_oit"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target_format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+        let (oit_accum_view, oit_reveal_view, oit_bind_group) =
+            create_oit_targets(device, &oit_layout, [1, 1]);
         Self {
             device: device.clone(),
             queue,
             pipeline,
             depth_pipeline,
+            oit_accum_pipeline,
+            oit_composite_pipeline,
+            oit_layout,
+            oit_bind_group,
+            oit_accum_view,
+            oit_reveal_view,
+            oit_size: [1, 1],
             frame_uniforms,
             frame_bind_group,
             cloud_uniforms,
@@ -884,13 +1032,18 @@ impl PointRenderer {
         self.plan_cache = plan.commands.len();
         // The pre-pass is needed for EDL shading and, even with EDL off, for
         // the depth translucent clouds test against.
-        let depth_needed = view.edl.enabled || self.draws.iter().any(|d| !d.opaque);
+        let has_translucent = self.draws.iter().any(|d| !d.opaque);
+        let depth_needed = view.edl.enabled || has_translucent;
         if depth_needed && !self.draws.is_empty() {
             // The shaded pass samples the depth texture, so it must exist
             // before the pass is recorded; creating it here also means a
             // resize is handled outside the paint callback.
             self.ensure_depth(size);
             PointRenderer::record_depth_pass(self, encoder);
+        }
+        if has_translucent {
+            self.ensure_oit(size);
+            PointRenderer::record_oit_pass(self, encoder);
         }
     }
 
@@ -996,6 +1149,75 @@ impl PointRenderer {
         );
         self.cloud_uniforms = buffer;
         self.cloud_slots = slots;
+    }
+
+    fn ensure_oit(&mut self, size: [u32; 2]) {
+        let want = [size[0].max(1), size[1].max(1)];
+        if want == self.oit_size {
+            return;
+        }
+        let (accum, reveal, bind) = create_oit_targets(&self.device, &self.oit_layout, want);
+        self.oit_accum_view = accum;
+        self.oit_reveal_view = reveal;
+        self.oit_bind_group = bind;
+        self.oit_size = want;
+    }
+
+    fn record_oit_pass(renderer: &PointRenderer, encoder: &mut wgpu::CommandEncoder) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("gnista-oit-accum-pass"),
+            color_attachments: &[
+                Some(wgpu::RenderPassColorAttachment {
+                    view: &renderer.oit_accum_view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                }),
+                Some(wgpu::RenderPassColorAttachment {
+                    view: &renderer.oit_reveal_view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 1.0,
+                            g: 1.0,
+                            b: 1.0,
+                            a: 1.0,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                }),
+            ],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_viewport(
+            0.0,
+            0.0,
+            renderer.oit_size[0] as f32,
+            renderer.oit_size[1] as f32,
+            0.0,
+            1.0,
+        );
+        pass.set_pipeline(&renderer.oit_accum_pipeline);
+        pass.set_bind_group(0, &renderer.frame_bind_group, &[]);
+        pass.set_bind_group(2, &renderer.depth_bind_group, &[]);
+        for draw in &renderer.draws {
+            if draw.opaque {
+                continue;
+            }
+            let Some(binding) = renderer.bindings.get(&draw.id) else {
+                continue;
+            };
+            pass.set_bind_group(1, &renderer.cloud_bind_group, &[draw.offset]);
+            pass.set_vertex_buffer(0, binding.buffer.slice(..));
+            pass.draw(0..6, 0..binding.vertices);
+        }
     }
 
     /// EDL depth pre-pass: renders every opaque splat into an offscreen depth
@@ -1112,7 +1334,7 @@ impl PointRenderer {
         pass.set_bind_group(0, &self.frame_bind_group, &[]);
         pass.set_bind_group(2, &self.depth_bind_group, &[]);
         for draw in &self.draws {
-            if depth_only && !draw.opaque {
+            if !draw.opaque {
                 continue;
             }
             let Some(binding) = self.bindings.get(&draw.id) else {
@@ -1125,7 +1347,61 @@ impl PointRenderer {
             // shader expands each instance into its splat quad.
             pass.draw(0..6, 0..binding.vertices);
         }
+        if !depth_only && self.draws.iter().any(|d| !d.opaque) {
+            pass.set_pipeline(&self.oit_composite_pipeline);
+            pass.set_bind_group(0, &self.oit_bind_group, &[]);
+            pass.draw(0..3, 0..1);
+        }
     }
+}
+
+fn create_oit_targets(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    size: [u32; 2],
+) -> (wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup) {
+    let extent = wgpu::Extent3d {
+        width: size[0].max(1),
+        height: size[1].max(1),
+        depth_or_array_layers: 1,
+    };
+    let accum_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("gnista-oit-accum"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let reveal_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("gnista-oit-reveal"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let accum_view = accum_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let reveal_view = reveal_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("gnista-oit-bind"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&accum_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&reveal_view),
+            },
+        ],
+    });
+    (accum_view, reveal_view, bind_group)
 }
 
 fn create_depth_target(

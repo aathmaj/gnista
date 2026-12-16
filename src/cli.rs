@@ -19,6 +19,11 @@ use crate::job::{JobOutcome, Progress};
 use crate::ops::cluster::{ClusterOptions, euclidean_cluster};
 use crate::ops::filters::{radius_outlier_filter, random_subsample, sor_filter, voxel_subsample};
 use crate::ops::ground::{CLASS_GROUND, CLASS_UNCLASSIFIED, GroundFilterOptions, classify_ground};
+use crate::ops::m3c2::{M3c2Options, m3c2_distance};
+use crate::ops::mesh::{c2m_distance, load_mesh, reconstruct_25d_mesh};
+use crate::ops::raster::{
+    build_dem, export_contours_csv, export_contours_dxf, export_dem_png, extract_contours,
+};
 use crate::ops::region_grow::{RegionGrowOptions, region_grow};
 use crate::ops::registration::{Transform, icp};
 use crate::ops::slice::{SliceAxis, multi_slice, slice_cloud};
@@ -75,6 +80,27 @@ pub struct Cli {
     /// Elevation tolerance above the ground surface for `--ground-filter`.
     #[arg(long, default_value_t = 0.45, value_name = "M")]
     pub height_threshold: f64,
+    /// M3C2 signed change detection: `REF COMP OUT`.
+    #[arg(long, value_names = ["REF", "COMP", "OUT"])]
+    pub m3c2: Option<Vec<PathBuf>>,
+    /// Cloud-to-Mesh distance: `CLOUD MESH_OR_CLOUD OUT`.
+    #[arg(long, value_names = ["CLOUD", "MESH", "OUT"])]
+    pub c2m: Option<Vec<PathBuf>>,
+    /// Export a 2.5D Digital Elevation Model (DEM) PNG: `IN OUT.png`.
+    #[arg(long, value_names = ["IN", "OUT"])]
+    pub dem: Option<Vec<PathBuf>>,
+    /// Apply shaded-relief hillshade to `--dem`.
+    #[arg(long)]
+    pub hillshade: bool,
+    /// Extract elevation contours to DXF or CSV: `IN OUT.dxf`.
+    #[arg(long, value_names = ["IN", "OUT"])]
+    pub contours: Option<Vec<PathBuf>>,
+    /// Vertical interval between contour lines for `--contours`.
+    #[arg(long, default_value_t = 1.0, value_name = "M")]
+    pub contour_interval: f64,
+    /// Render a multi-cloud sequence (from `--demo` or `--render`) to numbered PNGs in `DIR`.
+    #[arg(long, value_name = "DIR")]
+    pub export_sequence: Option<PathBuf>,
     /// Maximum normal deviation between neighbours, in degrees.
     #[arg(long, default_value_t = 15.0, value_name = "DEG")]
     pub angle: f32,
@@ -155,6 +181,11 @@ impl Cli {
             && self.region_grow.is_none()
             && self.cluster.is_none()
             && self.ground_filter.is_none()
+            && self.m3c2.is_none()
+            && self.c2m.is_none()
+            && self.dem.is_none()
+            && self.contours.is_none()
+            && self.export_sequence.is_none()
             && self.slice.is_none()
             && self.info.is_none()
             && self.write.is_none()
@@ -205,6 +236,29 @@ impl Cli {
         if let Some(args) = &self.ground_filter {
             let (input, output) = pair(args, "--ground-filter")?;
             return self.ground_filter_cloud(&input, &output);
+        }
+        if let Some(args) = &self.m3c2 {
+            if args.len() != 3 {
+                bail!("--m3c2 needs REF COMP OUT, got {} paths", args.len());
+            }
+            return self.m3c2_cloud(&args[0], &args[1], &args[2]);
+        }
+        if let Some(args) = &self.c2m {
+            if args.len() != 3 {
+                bail!("--c2m needs CLOUD MESH OUT, got {} paths", args.len());
+            }
+            return self.c2m_cloud(&args[0], &args[1], &args[2]);
+        }
+        if let Some(args) = &self.dem {
+            let (input, output) = pair(args, "--dem")?;
+            return self.dem_export(&input, &output);
+        }
+        if let Some(args) = &self.contours {
+            let (input, output) = pair(args, "--contours")?;
+            return self.contours_export(&input, &output);
+        }
+        if let Some(dir) = &self.export_sequence {
+            return self.export_sequence_dir(dir);
         }
         if let Some(args) = &self.slice {
             let (input, output) = pair(args, "--slice")?;
@@ -523,6 +577,179 @@ impl Cli {
             )
         })?;
         Ok(kind.build(self.seed))
+    }
+
+    /// M3C2 signed change detection between `reference` and `comparison`.
+    fn m3c2_cloud(
+        &self,
+        reference_path: &Path,
+        comp_path: &Path,
+        output: &Path,
+    ) -> anyhow::Result<String> {
+        let mut reference = self.load(reference_path)?;
+        let comp = self.load(comp_path)?;
+        let progress = Progress::new(1);
+        let opts = M3c2Options {
+            proj_radius: self.radius.unwrap_or(0.0),
+            ..Default::default()
+        };
+        let res = m3c2_distance(&reference.data, &comp.data, &opts, &progress)?;
+        reference
+            .scalar_fields
+            .push(crate::cloud::ScalarField::from_values(
+                crate::ops::m3c2::FIELD_DIST,
+                res.finite_distances(),
+            ));
+        reference
+            .scalar_fields
+            .push(crate::cloud::ScalarField::from_values(
+                crate::ops::m3c2::FIELD_UNCERTAINTY,
+                res.finite_uncertainty(),
+            ));
+        reference.touch();
+        let summary = self.save(&reference, output)?;
+        Ok(format!(
+            "M3C2 {}/{} valid points (proj_r {:.3}) -> {summary}",
+            res.valid_count,
+            reference.len(),
+            res.proj_radius_used
+        ))
+    }
+
+    /// Cloud-to-Mesh distance against `.obj`/`.stl` or a 2.5D reconstructed reference cloud.
+    fn c2m_cloud(
+        &self,
+        cloud_path: &Path,
+        mesh_path: &Path,
+        output: &Path,
+    ) -> anyhow::Result<String> {
+        let mut cloud = self.load(cloud_path)?;
+        let progress = Progress::new(1);
+        let ext = mesh_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let mesh = if ext == "obj" || ext == "stl" {
+            load_mesh(mesh_path)?
+        } else {
+            let ref_cloud = self.load(mesh_path)?;
+            reconstruct_25d_mesh(&ref_cloud.data, self.grid_size, &progress)?
+        };
+        let dists = c2m_distance(&cloud.data, &mesh, true, &progress)?;
+        cloud
+            .scalar_fields
+            .push(crate::cloud::ScalarField::from_values(
+                crate::ops::mesh::FIELD_C2M,
+                dists,
+            ));
+        cloud.touch();
+        let summary = self.save(&cloud, output)?;
+        Ok(format!(
+            "C2M against {} triangles -> {summary}",
+            mesh.triangles.len()
+        ))
+    }
+
+    /// Exports a 2.5D DEM (and optional hillshade) PNG.
+    fn dem_export(&self, input: &Path, output: &Path) -> anyhow::Result<String> {
+        let cloud = self.load(input)?;
+        let dem = build_dem(&cloud.data, self.grid_size)?;
+        export_dem_png(&dem, output, self.hillshade)?;
+        Ok(format!(
+            "DEM {}x{} (cell {:.3}, Z {:.2}..{:.2}) -> {}",
+            dem.width,
+            dem.height,
+            dem.cell_size,
+            dem.min_z,
+            dem.max_z,
+            output.display()
+        ))
+    }
+
+    /// Extracts elevation contours to DXF or CSV.
+    fn contours_export(&self, input: &Path, output: &Path) -> anyhow::Result<String> {
+        let cloud = self.load(input)?;
+        let dem = build_dem(&cloud.data, self.grid_size)?;
+        let segs = extract_contours(&dem, self.contour_interval)?;
+        let ext = output
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ext == "csv" {
+            export_contours_csv(&segs, output)?;
+        } else {
+            export_contours_dxf(&segs, output)?;
+        }
+        Ok(format!(
+            "{} contour segments (interval {:.2}) -> {}",
+            segs.len(),
+            self.contour_interval,
+            output.display()
+        ))
+    }
+
+    /// Renders each cloud in a demo or `--render` input as a numbered PNG frame in `dir`.
+    fn export_sequence_dir(&self, dir: &Path) -> anyhow::Result<String> {
+        let (width, height) = parse_size(&self.size)?;
+        std::fs::create_dir_all(dir)?;
+        let (clouds, specs) = match &self.render {
+            Some(input) => {
+                let clouds = vec![self.load(input)?];
+                let specs = clouds.iter().map(auto_color_spec).collect();
+                (clouds, specs)
+            }
+            None => {
+                let clouds = self.demo_clouds()?;
+                let spec =
+                    crate::examples::SampleKind::parse(self.demo.as_deref().unwrap_or("terrain"))
+                        .map(|kind| kind.color_spec())
+                        .unwrap_or(crate::cloud::RenderColorSpec::Rgb);
+                let specs = vec![spec; clouds.len()];
+                (clouds, specs)
+            }
+        };
+        if clouds.is_empty() {
+            bail!("no clouds to export");
+        }
+        let mut options = crate::examples::RenderOptions {
+            width,
+            height,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            ..Default::default()
+        };
+        options.view.point_size = self.point_size.max(1.0);
+        options.view.edl.enabled = self.edl;
+        if let Some(strength) = self.edl_strength {
+            options.view.edl.strength = strength;
+        }
+        if let Some(distance) = self.distance {
+            options.distance = distance;
+        }
+        if let Some(name) = &self.edl_preset {
+            let preset = crate::render::edl::find(name)
+                .ok_or_else(|| anyhow::anyhow!("unknown EDL preset '{name}'"))?;
+            crate::render::edl::apply_preset(&preset, &mut options.view.edl);
+        }
+        for (idx, (cloud, spec)) in clouds.iter().zip(specs.iter()).enumerate() {
+            let out_path = dir.join(format!("frame_{idx:04}.png"));
+            let snapshot = crate::examples::gpu::render(
+                std::slice::from_ref(cloud),
+                std::slice::from_ref(spec),
+                &options,
+            )
+            .map_err(|e| anyhow::anyhow!("rendering frame {idx}: {e}"))?;
+            snapshot
+                .save(&out_path)
+                .map_err(|e| anyhow::anyhow!("writing {}: {e}", out_path.display()))?;
+        }
+        Ok(format!(
+            "exported {} sequence frames ({width}x{height}) to {}",
+            clouds.len(),
+            dir.display()
+        ))
     }
 
     /// Writes the demo scene to `path` (one file per cloud for E57, a single

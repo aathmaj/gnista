@@ -49,6 +49,14 @@ pub struct Notice {
 /// Maximum number of console lines kept in memory.
 pub const CONSOLE_CAPACITY: usize = 2_000;
 
+/// Side-by-side dual-viewport comparison state (synchronized cameras).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SplitCompare {
+    pub enabled: bool,
+    pub left_id: Option<u64>,
+    pub right_id: Option<u64>,
+}
+
 /// Attributes of a picked or hovered point in the 3D viewport.
 #[derive(Clone, Debug)]
 pub struct PickedPoint {
@@ -93,6 +101,8 @@ pub struct Project {
     pub slice: SliceSweep,
     /// Slice extraction a panel asked for; the app drains it into a job.
     pub slice_request: Option<(u64, SliceMode)>,
+    /// Dual-viewport side-by-side comparison mode.
+    pub split_compare: SplitCompare,
     dirty: bool,
 }
 
@@ -123,6 +133,7 @@ impl Project {
             seed: 0x5eed,
             slice: SliceSweep::default(),
             slice_request: None,
+            split_compare: SplitCompare::default(),
             dirty: false,
         };
         project.view.point_budget = 50_000_000;

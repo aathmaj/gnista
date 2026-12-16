@@ -126,3 +126,28 @@ fn depth_of(px: vec2<f32>) -> f32 {
     let p = clamp(vec2<i32>(px), vec2<i32>(0, 0), dims - vec2<i32>(1, 1));
     return textureLoad(depth_tex, p, 0);
 };
+
+struct OitOut {
+    @location(0) accum: vec4<f32>,
+    @location(1) reveal: f32,
+};
+
+@fragment
+fn fs_oit_accum(in: VertexOut) -> OitOut {
+    let d = length(in.uv);
+    let aa = 1.0 - smoothstep(0.6, 1.0, d);
+    if (aa <= 0.02) {
+        discard;
+    }
+    let opaque_depth = depth_of(floor(in.position.xy));
+    if (in.depth > opaque_depth + 0.00001) {
+        discard;
+    }
+    let alpha = aa * clamp(cloud.params.y, 0.0, 1.0);
+    let z = clamp(in.depth, 0.0, 1.0);
+    let w = alpha * max(1e-2, 3000.0 * pow(1.0 - z, 3.0));
+    var out: OitOut;
+    out.accum = vec4<f32>(in.colour.rgb * w, w);
+    out.reveal = alpha;
+    return out;
+};

@@ -163,6 +163,40 @@ pub fn profile(ui: &mut Ui, project: &mut Project, rect: Rect) {
         font,
         theme::MUTED,
     );
+    let btn_area = Rect::from_min_size(
+        Pos2::new(rect.right() - 165.0, rect.top() + 5.0),
+        egui::vec2(158.0, 22.0),
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(btn_area), |ui| {
+        ui.horizontal(|ui| {
+            if ui.small_button("Export CSV").clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .add_filter("CSV", &["csv"])
+                    .set_file_name("profile.csv")
+                    .save_file()
+            {
+                match crate::ops::raster::export_profile_csv(&samples, &path) {
+                    Ok(()) => {
+                        project.log_success(format!("Exported profile to {}", path.display()))
+                    }
+                    Err(e) => project.report("Profile CSV export failed", &e),
+                }
+            }
+            if ui.small_button("Export DXF").clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .add_filter("DXF", &["dxf"])
+                    .set_file_name("profile.dxf")
+                    .save_file()
+            {
+                match crate::ops::raster::export_profile_dxf(&samples, &path) {
+                    Ok(()) => {
+                        project.log_success(format!("Exported profile to {}", path.display()))
+                    }
+                    Err(e) => project.report("Profile DXF export failed", &e),
+                }
+            }
+        });
+    });
 }
 
 /// Histogram of the colourised scalar field, in the same units as the ramp.
