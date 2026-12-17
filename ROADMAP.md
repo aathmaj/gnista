@@ -1,6 +1,6 @@
-# Gnista Roadmap
+# Gnista Roadmap (v0.1 → v1.0)
 
-This document tracks what has been shipped in Gnista through **v0.4.0** and what is planned for future releases.
+This document tracks what has been shipped in Gnista through **v0.4.0** and the milestone plan leading up to **v1.0.0**.
 
 ---
 
@@ -40,22 +40,37 @@ This document tracks what has been shipped in Gnista through **v0.4.0** and what
 
 ---
 
-## 🔮 Future Ideas (v0.5+)
+## 🗺️ Path to v1.0
 
-### Rendering & Visualization
-- [ ] **Direct Video / GIF Encoding**: Bundle `gif` or invoke `ffmpeg` from `--export-sequence` / Flight Line export to produce `.mp4` / `.gif` directly.
-- [ ] **Normal-Lit / Eye-Dome Hybrid Shading**: Optional Lambertian / Blinn-Phong surface lighting when PCA normals are present.
-- [ ] **Swipe-Divider Overlay Mode**: Optional single-viewport vertical swipe handle in addition to side-by-side split-screen.
-- [ ] **3D Mesh Rendering**: Render reconstructed 2.5D or imported OBJ/STL meshes as wireframe/shaded overlays in the `wgpu` viewport.
+### v0.5 – Video Export, 3D Mesh Overlays & Shading
+- [ ] **Direct Video / GIF Encoding**: Export `--export-sequence` and Flight Line flythroughs directly to `.mp4` / `.gif` (via `gif` crate or `ffmpeg` integration).
+- [ ] **3D Mesh Viewport Rendering**: Render reconstructed 2.5D surfaces and imported `.obj`/`.stl` meshes as wireframe or shaded triangles alongside point clouds.
+- [ ] **Normal-Lit / EDL Hybrid Shading**: Optional Lambertian / Blinn-Phong surface shading when PCA normals are available.
+- [ ] **Swipe-Divider Overlay Mode**: Interactive vertical swipe handle on top of side-by-side Split-Screen Compare.
 
-### Processing & Analysis
-- [ ] **Screened Poisson 3D Surface Reconstruction**: Full watertight 3D meshing beyond 2.5D terrain grids.
-- [ ] **GPU-Accelerated kNN / ICP / Filtering**: Compute-shader spatial hashing for multi-million-point SOR, normals, and M3C2.
+### v0.6 – Project Sessions & Additional Formats
+- [ ] **Project Bundles (`.gnista`)**: Save and restore full workstation sessions (cloud paths, transforms, scalar specs, clip box, flight keyframes, opacity, camera).
+- [ ] **ROS `.pcd` & Terrestrial `.ptx` Support**: Native readers and writers for robotics and terrestrial laser scanning workflows.
+- [ ] **GeoTIFF (`.tif`) Raster Export**: Export 2.5D DEMs and hillshades as georeferenced GeoTIFFs.
+- [ ] **Scanner Trajectory Import**: Import `.traj` / `.csv` station poses directly into Flight-Line keyframes.
+
+### v0.7 – Georeferencing, CRS & Batch Pipelines
+- [ ] **Global Shift Dialog & Precision Guard**: Explicit CloudCompare-style global shift prompt on import/export for large survey coordinates.
+- [ ] **CRS / EPSG Reprojection**: Coordinate reference system metadata inspection and reprojection between projected/geographic CRSs.
 - [ ] **Batch / Pipeline CLI Recipes**: Chain multiple operations in one pass or via a `.ron`/`.toml` recipe file without intermediate disk writes.
-- [ ] **Trajectory / Scanner Station Import**: Import `.traj` / `.csv` scanner poses directly into Flight-Line keyframes.
 
-### Formats, Persistence & Ecosystem
-- [ ] **Project Bundles (`.gnista`)**: Save/load full workspace state (cloud paths, transforms, scalar specs, clip box, flight keyframes, opacity).
-- [ ] **Additional Formats**: ROS `.pcd`, terrestrial `.ptx`, and GeoTIFF (`.tif`) raster DEM export with spatial reference tags.
-- [ ] **CRS / EPSG Reprojection & Global Shift Dialog**: Explicit survey coordinate shift & PROJ reprojection on import/export.
-- [ ] **Automated GUI Interaction Tests**: Headless/harness UI tests covering dock drag, histogram sliders, and viewport picking.
+### v0.8 – 3D Surface Reconstruction & Advanced Registration
+- [ ] **Screened Poisson 3D Surface Reconstruction**: Watertight 3D triangle meshing beyond 2.5D terrain grids.
+- [ ] **Global / Feature-Based Coarse Registration**: FPFH / RANSAC automatic alignment before ICP refinement.
+- [ ] **Multi-Scan Bundle Adjustment**: Simultaneous alignment of 3+ overlapping scans with loop closure.
+
+### v0.9 – GPU Compute Acceleration & Scalability
+- [ ] **GPU Compute Spatial Hashing**: `wgpu` compute shaders for multi-million-point SOR, ROR, PCA normals, C2C, and M3C2.
+- [ ] **Streaming Multi-Cloud Cache**: Predictive prefetching and compressed octree chunks for 1B+ point datasets.
+- [ ] **Automated GUI Interaction Test Harness**: Headless UI regression suite covering dock drag, histogram sliders, and viewport picking.
+
+### v1.0 – Production Release
+- [ ] **Stable CLI & Library API**: Semver-locked `gnista` crate API and documented CLI contract.
+- [ ] **Cross-Platform Installers & Packaging**: Signed Windows `.msi`/`.exe`, macOS `.dmg` (Universal), and Linux AppImage / `.deb` / Flatpak.
+- [ ] **Plugin / Scripting Hooks**: Extensible scalar-field and filter scripting interface.
+- [ ] **Complete User Manual & Benchmarks**: Full documentation site, dataset benchmarks, and crates.io publication.
