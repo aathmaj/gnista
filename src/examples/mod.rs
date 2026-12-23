@@ -28,16 +28,28 @@ pub enum SampleKind {
     TwoScans,
     /// Plain ASCII rows for the import dialog.
     Ascii,
+    /// Multi-block urban district with skyscrapers, roads, streetlamps, trees and a park fountain.
+    City,
+    /// Arch/suspension bridge spanning a carved river canyon with piers, cables and deck.
+    Bridge,
+    /// Industrial refinery plant with cylindrical storage tanks, overhead pipe racks and flare stack.
+    Industrial,
+    /// Layered sedimentary canyon with meandering river channel, terraced strata and boulders.
+    Canyon,
 }
 
 impl SampleKind {
-    pub const ALL: [SampleKind; 6] = [
+    pub const ALL: [SampleKind; 10] = [
         SampleKind::Terrain,
         SampleKind::Building,
         SampleKind::Topography,
         SampleKind::Vegetation,
         SampleKind::TwoScans,
         SampleKind::Ascii,
+        SampleKind::City,
+        SampleKind::Bridge,
+        SampleKind::Industrial,
+        SampleKind::Canyon,
     ];
 
     pub fn name(self) -> &'static str {
@@ -48,6 +60,10 @@ impl SampleKind {
             SampleKind::Vegetation => "vegetation",
             SampleKind::TwoScans => "two-scans",
             SampleKind::Ascii => "ascii",
+            SampleKind::City => "city",
+            SampleKind::Bridge => "bridge",
+            SampleKind::Industrial => "industrial",
+            SampleKind::Canyon => "canyon",
         }
     }
 
@@ -74,6 +90,10 @@ impl SampleKind {
             SampleKind::Vegetation => vec![vegetation(&mut rng)],
             SampleKind::TwoScans => two_scans(&mut rng),
             SampleKind::Ascii => vec![ascii_cloud(&mut rng)],
+            SampleKind::City => vec![city(&mut rng)],
+            SampleKind::Bridge => vec![bridge(&mut rng)],
+            SampleKind::Industrial => vec![industrial(&mut rng)],
+            SampleKind::Canyon => vec![canyon(&mut rng)],
         };
         for (i, cloud) in out.iter_mut().enumerate() {
             cloud.id = i as u64 + 1;
@@ -85,7 +105,13 @@ impl SampleKind {
     /// How the sample is best coloured.
     pub fn color_spec(self) -> RenderColorSpec {
         match self {
-            SampleKind::Terrain | SampleKind::Building | SampleKind::Ascii => RenderColorSpec::Rgb,
+            SampleKind::Terrain
+            | SampleKind::Building
+            | SampleKind::Ascii
+            | SampleKind::City
+            | SampleKind::Bridge
+            | SampleKind::Industrial
+            | SampleKind::Canyon => RenderColorSpec::Rgb,
             SampleKind::Topography => RenderColorSpec::Scalar {
                 attribute: crate::cloud::ScalarAttribute::Elevation,
                 map: crate::cloud::ColorMap::Viridis,
@@ -394,6 +420,429 @@ fn ascii_cloud(rng: &mut Rng) -> Cloud {
     }
     data.rgb = Some(rgb);
     Cloud::new_in_memory(1, "ascii-sample", data)
+}
+
+/// Helper to push a single coloured + classified point into parallel buffers.
+#[inline]
+fn push_pt(
+    data: &mut CloudData,
+    rgb: &mut Vec<[u8; 3]>,
+    cls: &mut Vec<u8>,
+    p: [f64; 3],
+    c: [u8; 3],
+    code: u8,
+) {
+    data.push_point(p);
+    rgb.push(c);
+    cls.push(code);
+}
+
+/// Multi-block urban district with roads, skyscrapers (window grids), houses,
+/// boulevard trees, streetlamps and a central park fountain.
+fn city(rng: &mut Rng) -> Cloud {
+    let mut data = CloudData::with_capacity(120_000);
+    let mut rgb = Vec::with_capacity(120_000);
+    let mut cls = Vec::with_capacity(120_000);
+    let ox = 500_000.0;
+    let oy = 4_100_000.0;
+
+    // Ground, cross-roads, lane stripes and park grass.
+    for _ in 0..38_000 {
+        let x = rng.range(-60.0, 60.0);
+        let y = rng.range(-60.0, 60.0);
+        let on_road_x = y.abs() < 6.5 || (y - 34.0).abs() < 4.5 || (y + 34.0).abs() < 4.5;
+        let on_road_y = x.abs() < 6.5 || (x - 34.0).abs() < 4.5 || (x + 34.0).abs() < 4.5;
+        let in_park = x.abs() < 24.0 && y.abs() < 24.0 && !on_road_x && !on_road_y;
+        let (c, code, z) = if on_road_x || on_road_y {
+            let stripe = (x.abs() < 0.25 && (y * 0.5).rem_euclid(2.0) < 1.0)
+                || (y.abs() < 0.25 && (x * 0.5).rem_euclid(2.0) < 1.0);
+            if stripe {
+                ([230, 210, 90], 11, 0.02)
+            } else {
+                ([62, 66, 72], 11, 0.0)
+            }
+        } else if in_park {
+            let r = (x * x + y * y).sqrt();
+            if r < 6.0 {
+                ([55, 130, 210], 9, 0.3)
+            } else {
+                ([58, 128, 62], 2, 0.1 + 0.05 * (x * 0.2).sin())
+            }
+        } else {
+            ([135, 138, 142], 2, 0.12)
+        };
+        push_pt(
+            &mut data,
+            &mut rgb,
+            &mut cls,
+            [ox + x, oy + y, z + rng.noise(0.02)],
+            c,
+            code,
+        );
+    }
+
+    // Skyscrapers on the four outer blocks with illuminated window facades.
+    let towers: [(f64, f64, f64, f64, f64, [u8; 3]); 10] = [
+        (-20.0, -20.0, 14.0, 14.0, 38.0, [92, 118, 150]),
+        (20.0, -20.0, 13.0, 15.0, 46.0, [110, 126, 144]),
+        (-20.0, 20.0, 15.0, 12.0, 30.0, [146, 128, 112]),
+        (20.0, 20.0, 12.0, 12.0, 52.0, [82, 108, 140]),
+        (-48.0, -18.0, 12.0, 18.0, 24.0, [130, 138, 148]),
+        (48.0, -18.0, 14.0, 16.0, 28.0, [118, 112, 106]),
+        (-48.0, 20.0, 14.0, 14.0, 34.0, [100, 122, 136]),
+        (48.0, 20.0, 12.0, 18.0, 22.0, [152, 132, 116]),
+        (-20.0, 48.0, 18.0, 10.0, 26.0, [112, 118, 126]),
+        (20.0, -48.0, 16.0, 11.0, 32.0, [96, 114, 132]),
+    ];
+    for &(cx, cy, w, d, h, wall) in &towers {
+        for _ in 0..5_600 {
+            let side = rng.range(0.0, 5.0) as u32;
+            let (px, py, pz, is_roof) = match side {
+                0 => (
+                    cx + rng.range(-w * 0.5, w * 0.5),
+                    cy - d * 0.5,
+                    rng.range(0.0, h),
+                    false,
+                ),
+                1 => (
+                    cx + rng.range(-w * 0.5, w * 0.5),
+                    cy + d * 0.5,
+                    rng.range(0.0, h),
+                    false,
+                ),
+                2 => (
+                    cx - w * 0.5,
+                    cy + rng.range(-d * 0.5, d * 0.5),
+                    rng.range(0.0, h),
+                    false,
+                ),
+                3 => (
+                    cx + w * 0.5,
+                    cy + rng.range(-d * 0.5, d * 0.5),
+                    rng.range(0.0, h),
+                    false,
+                ),
+                _ => (
+                    cx + rng.range(-w * 0.5, w * 0.5),
+                    cy + rng.range(-d * 0.5, d * 0.5),
+                    h,
+                    true,
+                ),
+            };
+            let c = if is_roof {
+                [82, 86, 92]
+            } else {
+                let floor = (pz / 3.0).fract();
+                let col_u = ((px + py) / 2.4).fract().abs();
+                if floor > 0.28 && floor < 0.78 && col_u > 0.2 && col_u < 0.8 && pz > 2.0 {
+                    if rng.range(0.0, 1.0) > 0.72 {
+                        [245, 222, 150]
+                    } else {
+                        [62, 102, 146]
+                    }
+                } else {
+                    wall
+                }
+            };
+            push_pt(
+                &mut data,
+                &mut rgb,
+                &mut cls,
+                [ox + px, oy + py, pz + rng.noise(0.03)],
+                c,
+                6,
+            );
+        }
+    }
+
+    // Boulevard trees.
+    let tree_pos: [(f64, f64); 16] = [
+        (-10.0, -10.0),
+        (10.0, -10.0),
+        (-10.0, 10.0),
+        (10.0, 10.0),
+        (-28.0, 8.0),
+        (-28.0, -8.0),
+        (28.0, 8.0),
+        (28.0, -8.0),
+        (8.0, 28.0),
+        (-8.0, 28.0),
+        (8.0, -28.0),
+        (-8.0, -28.0),
+        (-40.0, 0.0),
+        (40.0, 0.0),
+        (0.0, 42.0),
+        (0.0, -42.0),
+    ];
+    for &(tx, ty) in &tree_pos {
+        for _ in 0..800 {
+            let is_trunk = rng.range(0.0, 1.0) < 0.2;
+            if is_trunk {
+                let a = rng.range(0.0, std::f64::consts::TAU);
+                let z = rng.range(0.0, 4.0);
+                push_pt(
+                    &mut data,
+                    &mut rgb,
+                    &mut cls,
+                    [ox + tx + 0.3 * a.cos(), oy + ty + 0.3 * a.sin(), z],
+                    [102, 72, 48],
+                    5,
+                );
+            } else {
+                let a = rng.range(0.0, std::f64::consts::TAU);
+                let r = rng.range(0.0, 3.2).sqrt() * 2.2;
+                let z = 3.5 + rng.range(-1.8, 2.8);
+                let g = rng.range(95.0, 165.0) as u8;
+                push_pt(
+                    &mut data,
+                    &mut rgb,
+                    &mut cls,
+                    [ox + tx + r * a.cos(), oy + ty + r * a.sin(), z],
+                    [42, g, 48],
+                    5,
+                );
+            }
+        }
+    }
+
+    data.rgb = Some(rgb);
+    data.classification = Some(cls);
+    data.ensure_aligned();
+    Cloud::new_in_memory(1, "city", data)
+}
+
+/// Arch/suspension bridge spanning a carved river canyon with piers, deck and cables.
+fn bridge(rng: &mut Rng) -> Cloud {
+    let mut data = CloudData::with_capacity(100_000);
+    let mut rgb = Vec::with_capacity(100_000);
+    let mut cls = Vec::with_capacity(100_000);
+
+    // Canyon walls and water channel.
+    for _ in 0..55_000 {
+        let x = rng.range(-55.0, 55.0);
+        let y = rng.range(-35.0, 35.0);
+        let valley = (x.abs() / 32.0).powf(2.2).min(1.0) * 18.0;
+        let z = valley + 1.8 * smooth_noise(rng, x, y, 0.14, 1.0) + rng.noise(0.06);
+        let (c, code) = if z < 2.2 {
+            ([42, 98, 178], 9)
+        } else if z < 9.0 {
+            ([138, 112, 86], 2)
+        } else {
+            ([84, 132, 74], 2)
+        };
+        push_pt(&mut data, &mut rgb, &mut cls, [x, y, z.max(2.0)], c, code);
+    }
+
+    // Bridge deck spanning x in [-46, 46] at z = 19.
+    for _ in 0..24_000 {
+        let x = rng.range(-46.0, 46.0);
+        let y = rng.range(-5.5, 5.5);
+        let rail = y.abs() > 5.0;
+        let stripe = y.abs() < 0.2 && (x * 0.5).rem_euclid(2.0) < 1.0;
+        let z = if rail {
+            19.0 + rng.range(0.0, 1.3)
+        } else {
+            19.0 + rng.noise(0.03)
+        };
+        let c = if rail {
+            [180, 186, 194]
+        } else if stripe {
+            [235, 215, 95]
+        } else {
+            [76, 80, 86]
+        };
+        push_pt(&mut data, &mut rgb, &mut cls, [x, y, z], c, 17);
+    }
+
+    // Two main pylons + parabolic suspension cables + vertical hangers.
+    for &px in &[-22.0, 22.0] {
+        for _ in 0..6_000 {
+            let side = if rng.range(0.0, 1.0) < 0.5 { -5.2 } else { 5.2 };
+            let z = rng.range(2.0, 38.0);
+            let x = px + rng.range(-0.9, 0.9);
+            let y = side + rng.range(-0.8, 0.8);
+            push_pt(
+                &mut data,
+                &mut rgb,
+                &mut cls,
+                [x, y, z],
+                [195, 198, 202],
+                17,
+            );
+        }
+    }
+    for _ in 0..9_000 {
+        let side = if rng.range(0.0, 1.0) < 0.5 { -5.2 } else { 5.2 };
+        let x = rng.range(-46.0, 46.0);
+        let z_cable = if x.abs() <= 22.0 {
+            21.5 + 16.5 * (x / 22.0).powi(2)
+        } else {
+            38.0 - 19.0 * ((x.abs() - 22.0) / 24.0)
+        };
+        if rng.range(0.0, 1.0) < 0.6 {
+            push_pt(
+                &mut data,
+                &mut rgb,
+                &mut cls,
+                [x, side + rng.noise(0.1), z_cable + rng.noise(0.1)],
+                [210, 75, 62],
+                17,
+            );
+        } else {
+            let hx = (x / 4.0).round() * 4.0;
+            let z_h = rng.range(19.0, z_cable);
+            push_pt(
+                &mut data,
+                &mut rgb,
+                &mut cls,
+                [hx, side, z_h],
+                [175, 180, 188],
+                17,
+            );
+        }
+    }
+
+    data.rgb = Some(rgb);
+    data.classification = Some(cls);
+    data.ensure_aligned();
+    Cloud::new_in_memory(1, "bridge", data)
+}
+
+/// Industrial plant / refinery with cylindrical tanks, overhead pipe racks and flare stack.
+fn industrial(rng: &mut Rng) -> Cloud {
+    let mut data = CloudData::with_capacity(100_000);
+    let mut rgb = Vec::with_capacity(100_000);
+    let mut cls = Vec::with_capacity(100_000);
+
+    // Concrete slab foundation.
+    for _ in 0..25_000 {
+        let x = rng.range(-40.0, 40.0);
+        let y = rng.range(-30.0, 30.0);
+        push_pt(
+            &mut data,
+            &mut rgb,
+            &mut cls,
+            [x, y, rng.noise(0.02)],
+            [128, 132, 136],
+            2,
+        );
+    }
+
+    // Cylindrical storage tanks with conical roofs.
+    let tanks: [(f64, f64, f64, f64, [u8; 3]); 6] = [
+        (-20.0, -10.0, 7.5, 12.0, [206, 210, 214]),
+        (-4.0, -10.0, 7.5, 12.0, [206, 210, 214]),
+        (14.0, -12.0, 6.0, 16.0, [196, 178, 148]),
+        (-22.0, 12.0, 5.5, 10.0, [182, 194, 206]),
+        (-6.0, 12.0, 5.5, 10.0, [182, 194, 206]),
+        (16.0, 10.0, 4.0, 22.0, [175, 182, 190]),
+    ];
+    for &(tx, ty, rad, h, col) in &tanks {
+        for _ in 0..9_000 {
+            let a = rng.range(0.0, std::f64::consts::TAU);
+            if rng.range(0.0, 1.0) < 0.78 {
+                let z = rng.range(0.0, h);
+                push_pt(
+                    &mut data,
+                    &mut rgb,
+                    &mut cls,
+                    [tx + rad * a.cos(), ty + rad * a.sin(), z],
+                    col,
+                    6,
+                );
+            } else {
+                let r = rng.range(0.0, rad * rad).sqrt();
+                let z = h + (1.0 - r / rad) * 2.4;
+                push_pt(
+                    &mut data,
+                    &mut rgb,
+                    &mut cls,
+                    [tx + r * a.cos(), ty + r * a.sin(), z],
+                    [155, 162, 170],
+                    6,
+                );
+            }
+        }
+    }
+
+    // Overhead pipe rack running along x = -30..30 at y = 1.0, z = 6.0.
+    for _ in 0..14_000 {
+        let pipe = rng.range(0.0, 4.0) as i32;
+        let x = rng.range(-30.0, 30.0);
+        let y = -1.5 + pipe as f64 * 1.1;
+        let a = rng.range(0.0, std::f64::consts::TAU);
+        let z = 6.0 + 0.35 * a.sin();
+        let py = y + 0.35 * a.cos();
+        let c = match pipe {
+            0 => [215, 165, 58],
+            1 => [72, 148, 212],
+            2 => [198, 76, 68],
+            _ => [186, 190, 196],
+        };
+        push_pt(&mut data, &mut rgb, &mut cls, [x, py, z], c, 6);
+    }
+
+    // Tall flare stack at (30, 12).
+    for _ in 0..7_000 {
+        let z = rng.range(0.0, 38.0);
+        let rad = 1.2 - 0.5 * (z / 38.0);
+        let a = rng.range(0.0, std::f64::consts::TAU);
+        let stripe = ((z / 4.0) as i32) % 2 == 0;
+        let c = if z > 32.0 && stripe {
+            [225, 68, 52]
+        } else {
+            [220, 224, 228]
+        };
+        push_pt(
+            &mut data,
+            &mut rgb,
+            &mut cls,
+            [30.0 + rad * a.cos(), 12.0 + rad * a.sin(), z],
+            c,
+            6,
+        );
+    }
+
+    data.rgb = Some(rgb);
+    data.classification = Some(cls);
+    data.ensure_aligned();
+    Cloud::new_in_memory(1, "industrial", data)
+}
+
+/// Dramatic sedimentary canyon with meandering river and terraced rock strata.
+fn canyon(rng: &mut Rng) -> Cloud {
+    let mut data = CloudData::with_capacity(120_000);
+    let mut rgb = Vec::with_capacity(120_000);
+    let mut cls = Vec::with_capacity(120_000);
+
+    for _ in 0..120_000 {
+        let x = rng.range(-70.0, 70.0);
+        let y = rng.range(-70.0, 70.0);
+        let river_x = 18.0 * (y * 0.055).sin() + 6.0 * (y * 0.13).cos();
+        let dist = (x - river_x).abs();
+        let bench = if dist < 8.0 {
+            0.0
+        } else {
+            let t = ((dist - 8.0) / 38.0).min(1.0);
+            let terraces = (t * 6.0).floor() / 6.0;
+            let smooth = t.powf(1.3);
+            (terraces * 0.35 + smooth * 0.65) * 32.0
+        };
+        let z = bench + 2.5 * smooth_noise(rng, x, y, 0.09, 1.0) + rng.noise(0.08);
+        let (c, code) = if dist < 7.8 && z < 2.2 {
+            ([36, 108, 168], 9)
+        } else {
+            let band = ((z * 0.55).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+            let col = lerp3([158, 78, 52], [218, 168, 118], band);
+            (col, 2)
+        };
+        push_pt(&mut data, &mut rgb, &mut cls, [x, y, z.max(1.5)], c, code);
+    }
+
+    data.rgb = Some(rgb);
+    data.classification = Some(cls);
+    data.ensure_aligned();
+    Cloud::new_in_memory(1, "canyon", data)
 }
 
 pub mod gpu;

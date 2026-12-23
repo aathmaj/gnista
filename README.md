@@ -1,8 +1,6 @@
 <div align="center">
 
-<img src="docs/logo.svg" width="520" alt="Gnista Logo">
-
-<br>
+# Gnista
 
 **GPU-accelerated 3D point-cloud viewer, inspector, Gaussian splat converter, and processing workstation**  
 *An open-source Rust counterpart to CloudCompare — built on `eframe`, `wgpu`, and `egui_dock`.*
@@ -91,10 +89,14 @@ cargo run --release -- --info examples/data/terrain.copc.laz
 ```
 
 Built-in deterministic `--demo <NAME>` scenes (no external downloads required):
-- `terrain` — UTM-scale terrain with pond and structures (exercises `f64` RTE rendering)
+- `city` — 120k-point UTM-scale urban district with skyscrapers (lit window grids), asphalt roads, lane stripes, park fountain, and boulevard trees
+- `bridge` — 100k-point suspension/arch bridge spanning a carved river canyon with pylons, parabolic cables, vertical hangers, deck, and guardrails
+- `industrial` — 100k-point refinery plant with cylindrical storage tanks, conical roofs, colour-coded overhead pipe racks, and a tall flare stack
+- `canyon` — 120k-point sedimentary canyon with meandering river channel and layered terracotta/sandstone strata
+- `terrain` — rough terrain with building, trees, and pond (UTM `f64` RTE rendering)
 - `building` — multi-facade architectural scan with RGB
-- `topography` — contoured elevation surface
-- `vegetation` — multi-return canopy and ground
+- `topography` — contoured topo-bathymetric elevation surface
+- `vegetation` — multi-return airborne canopy and ground
 - `two-scans` — overlapping scans offset for ICP registration and M3C2/C2C testing
 - `ascii` — tabular survey sample
 
