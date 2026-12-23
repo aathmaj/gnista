@@ -82,17 +82,27 @@ All four screenshots are rendered headlessly from the checked-in synthetic scene
 
 ### Complex Demo Scenes
 
-Gnista also includes four high-density multi-structure demo scenes (`city`, `bridge`, `industrial`, `canyon`). Run `.\scripts\render_demos.ps1` on a desktop GPU session to batch-render all screenshots and 360-degree turntable GIFs into `docs/`.
+All four high-density multi-structure demos (`city`, `bridge`, `industrial`, `canyon`) are built directly into Gnista's deterministic generators (`src/examples/mod.rs`).
 
-| Demo Scene | Points | Description | Launch / Render |
-| --- | :---: | --- | --- |
-| `city` | 120,000 | UTM-scale urban district with 10 skyscrapers, lit window grids, roads, park fountain, boulevard trees | `gnista --demo city` |
-| `bridge` | 100,000 | Suspension/arch bridge spanning a carved river canyon with pylons, cables, hangers, deck, guardrails | `gnista --demo bridge` |
-| `industrial` | 100,000 | Refinery plant with cylindrical storage tanks, conical roofs, overhead pipe racks, flare stack | `gnista --demo industrial` |
-| `canyon` | 120,000 | Layered sedimentary canyon with meandering river channel and terraced rock strata | `gnista --demo canyon` |
+| City (`--demo city` · 120k pts) | City Turntable |
+| :---: | :---: |
+| <img src="docs/city.png" width="420" alt="City demo screenshot"> | <img src="docs/city.gif" width="420" alt="City demo turntable"> |
+
+| Suspension Bridge (`--demo bridge` · 100k pts) | Bridge Turntable |
+| :---: | :---: |
+| <img src="docs/bridge.png" width="420" alt="Bridge demo screenshot"> | <img src="docs/bridge.gif" width="420" alt="Bridge demo turntable"> |
+
+| Industrial Plant (`--demo industrial` · 100k pts) | Industrial Turntable |
+| :---: | :---: |
+| <img src="docs/industrial.png" width="420" alt="Industrial demo screenshot"> | <img src="docs/industrial.gif" width="420" alt="Industrial demo turntable"> |
+
+| Sedimentary Canyon (`--demo canyon` · 120k pts) | Canyon Turntable |
+| :---: | :---: |
+| <img src="docs/canyon.png" width="420" alt="Canyon demo screenshot"> | <img src="docs/canyon.gif" width="420" alt="Canyon demo turntable"> |
+
+Re-render any scene with the live GPU renderer on a desktop session using `.\scripts\render_demos.ps1` or:
 
 ```powershell
-# Render a single scene screenshot or 360-degree turntable GIF
 gnista --demo city --screenshot docs/city.png --size 1280x720 --yaw 42 --pitch 28 --distance 0.85
 gnista --demo bridge --export-gif docs/bridge.gif --size 800x450 --fps 12
 ```
