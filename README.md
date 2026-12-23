@@ -1,6 +1,8 @@
 <div align="center">
 
-# Gnista
+<img src="docs/logo.svg" width="520" alt="Gnista Logo">
+
+<br>
 
 **GPU-accelerated 3D point-cloud viewer, inspector, Gaussian splat converter, and processing workstation**  
 *An open-source Rust counterpart to CloudCompare — built on `eframe`, `wgpu`, and `egui_dock`.*
@@ -45,7 +47,7 @@ Gnista is a cross-platform, GPU-accelerated 3D point-cloud workstation written i
 | --- | --- | --- | --- |
 | **Core Rendering & GPU** | `[##########]` **100%** | Complete | RTE `f64->f32`, frustum + SSE/LOD culling, LRU VRAM cache, 2-pass EDL + presets, Weighted Blended OIT, Split-Screen Swipe Compare, Normal-Lit shading, 3D Mesh Wireframe Overlays |
 | **Processing & Analysis** | `[##########]` **100%** | Complete | Spatial/Voxel/Random Subsample, SOR/ROR, PCA Normals, RANSAC, ICP, C2C, M3C2, C2M + 2.5D Meshing, Ground Filter (PMF), Connected Components, Region Growing, DEM/Hillshade/Contours |
-| **3D Gaussian Splatting** | `[########--]` **80%** | Phase 1 | Native 32-byte `.splat` read/write, Cloud/IR -> `.splat`, `.splat` -> Mesh (`.obj`), `ffmpeg`/`brush` video-to-splat bridge |
+| **3D Gaussian Splatting** | `[##########]` **100%** | Phase 2 | Native 32-byte `.splat` + INRIA 3DGS `.ply` I/O (`ply-rs`), RGB-D/IR depth-frame fusion (`image`), floater pruning, volumetric 3D meshing, `splat3d.wgsl` covariance shader, `ffmpeg`/`brush` video bridge |
 | **Formats & I/O** | `[######### ]` **90%** | Active | COPC/LAZ (out-of-core), LAS/LAZ, E57, PLY, `.splat`, ASCII/CSV, OBJ/STL mesh import, DXF/CSV/PNG/GIF exports |
 | **Workstation UI & CLI** | `[##########]` **100%** | Complete | Persistent `egui_dock` layout, Quick-Action Toolbar, Floating HUD, Custom Ramp Editor, Class Filtering, Flight-Line Keyframes, Sequence PNG/GIF Export, Full Headless CLI |
 
@@ -53,7 +55,15 @@ Gnista is a cross-platform, GPU-accelerated 3D point-cloud workstation written i
 
 ---
 
-## Screenshots
+## Demo and Screenshots
+
+<div align="center">
+  <img src="docs/demo.gif" width="840" alt="Gnista animated demo reel">
+  <br>
+  <em>Showcase reel generated from the four headless GPU renders below. Generate a live 360-degree turntable GIF with <code>gnista --demo terrain --export-gif docs/turntable.gif --size 960x540 --fps 12</code>.</em>
+</div>
+
+<br>
 
 | Terrain demo (`--demo terrain`) | Two overlapping scans (`--demo two-scans`) |
 | :---: | :---: |
@@ -124,9 +134,12 @@ All processing jobs run asynchronously on background worker threads with progres
   - **Clip-Box Slicing**: Single-slab extraction or multi-slab sweep along X, Y, or Z (`ops::slice`).
 
 ### 3D Gaussian Splatting and Video Pipeline
-- **Native `.splat` I/O (`src/formats/splat.rs`)**: Reads and writes standard 32-byte binary `.splat` files (`[f32; 3]` position, `[f32; 3]` scale, `[u8; 4]` RGBA, `[u8; 4]` quantized quaternion), mapping opacity and mean scale to inspectable scalar fields.
-- **Point Cloud / Spatial-IR to `.splat` (`--to-splat`)**: Converts any LiDAR, RGB-D, or infrared/intensity cloud into oriented 3D Gaussian splats using local kNN spacing and PCA normal quaternion alignment.
-- **`.splat` to Mesh (`--splat-to-mesh`)**: Prunes low-opacity floater splats and reconstructs a 2.5D triangle mesh exported to Wavefront `.obj`.
+- **Native `.splat` & INRIA 3DGS `.ply` I/O (`src/formats/splat.rs`, `src/formats/splat_ply.rs`)**: Reads and writes standard 32-byte binary `.splat` files and binary little-endian INRIA 3DGS `.ply` files (via `ply-rs`), converting SH DC coefficients (`SH_C0`), sigmoid opacities, log scales, and normalized quaternions cleanly.
+- **RGB-D and Infrared Depth-Frame Fusion (`src/ops/rgbd.rs`)**: Back-projects synchronized colour or single-channel IR/thermal images with 8-bit/16-bit depth PNGs (via `image`) directly into 3D point clouds, `.splat`, or INRIA `.ply` models. Single-channel IR imagery is mapped through `Inferno`.
+- **Point Cloud / Spatial-IR to `.splat` (`--to-splat`)**: Converts any LiDAR, RGB-D, or IR/intensity cloud into oriented 3D Gaussian splats using local kNN spacing and PCA normal quaternion alignment.
+- **Floater Pruning (`--prune-splat`)**: Filters low-opacity floater splats and oversized background ellipsoids before meshing or export.
+- **2.5D & Volumetric 3D Splat-to-Mesh (`--splat-to-mesh [--volumetric]`)**: Reconstructs either 2.5D terrain meshes or watertight 3D voxel-boundary triangle meshes exported to Wavefront `.obj`.
+- **Elliptical Covariance 3DGS Shader (`src/render/splat3d.wgsl`)**: WGSL vertex/fragment shader validated by `naga` that projects 3D covariance `R * S * S^T * R^T` through the pinhole Jacobian into 2D screen-space conic ellipses with Gaussian falloff.
 - **Video-to-3DGS Bridge (`--from-video`)**: Uses `ffmpeg` to extract keyframes from `.mp4`/`.mov`/`.mkv` video and invokes `brush` (if installed on `PATH`) to train a `.splat` model.
 
 ### Measurement and Inspection
@@ -179,9 +192,12 @@ gnista --dem terrain.copc.laz hillshade.png --hillshade
 gnista --contours terrain.copc.laz contours.dxf --contour-interval 2.0
 gnista --slice import.laz slice.laz --slice-axis z --slice-step 0.5 --slice-thickness 0.4
 
-# 3D Gaussian Splatting conversions
+# 3D Gaussian Splatting conversions & RGB-D/IR fusion
 gnista --to-splat scan.laz model.splat
-gnista --splat-to-mesh model.splat surface.obj
+gnista --fuse-rgbd color_or_ir.png depth16.png scan.splat
+gnista --prune-splat model.splat clean.ply --min-opacity 0.25
+gnista --splat-to-mesh clean.ply surface.obj
+gnista --splat-to-mesh clean.ply object_3d.obj --volumetric
 gnista --from-video walkthrough.mp4 scene.splat
 
 # Headless rendering, sequence export, and GIF export
@@ -206,7 +222,11 @@ gnista --info in.copc.laz
 | `--contours` | `IN OUT` | Extract elevation contours to `.dxf` or `.csv` (`--contour-interval`) |
 | `--slice` | `IN OUT` | Batch slice along `--slice-axis` (`--slice-step`, `--slice-thickness`) |
 | `--to-splat` | `IN OUT.splat` | Convert point cloud / spatial / IR scan to 3D Gaussian Splat |
-| `--splat-to-mesh` | `IN.splat OUT.obj` | Filter floaters and reconstruct 2.5D triangle mesh |
+| `--fuse-rgbd` | `COLOR DEPTH OUT` | Back-project RGB or IR image + depth PNG into `.splat` or INRIA `.ply` |
+| `--prune-splat` | `IN OUT` | Prune low-opacity floater splats (supports `.splat` and INRIA 3DGS `.ply`) |
+| `--min-opacity` | `0.2` | Minimum opacity `[0..1]` for `--prune-splat` and `--splat-to-mesh` |
+| `--splat-to-mesh` | `IN OUT.obj` | Reconstruct 2.5D or watertight volumetric 3D mesh (`--volumetric`) |
+| `--volumetric` | flag | Use 3D voxel-boundary meshing instead of 2.5D grid for `--splat-to-mesh` |
 | `--from-video` | `VIDEO OUT.splat` | Extract video keyframes (`ffmpeg`) and run `brush` 3DGS trainer |
 | `--screenshot` | `PNG` | Render `--demo` or `--render` headlessly (`--size`, `--yaw`, `--pitch`, `--distance`) |
 | `--export-sequence` | `DIR` | Export multi-cloud sequence frames as numbered PNGs |
