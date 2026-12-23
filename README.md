@@ -2,14 +2,21 @@
 
 # Gnista
 
-**GPU-accelerated 3D point-cloud viewer, inspector, Gaussian splat converter, and processing workstation**  
-*An open-source Rust counterpart to CloudCompare — built on `eframe`, `wgpu`, and `egui_dock`.*
+**GPU-accelerated 3D point-cloud viewer, inspector, Gaussian splat converter, and processing workstation**
 
-![Version](https://img.shields.io/badge/version-0.4.0-58a6ff?style=flat-square)
-![Rust](https://img.shields.io/badge/rust-1.89%2B-orange?style=flat-square&logo=rust)
-![WGPU](https://img.shields.io/badge/wgpu-30.0-3fb950?style=flat-square)
-![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blueviolet?style=flat-square)
-![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-lightgrey?style=flat-square)
+[![Rust](https://img.shields.io/badge/Rust-1.89%2B-orange?style=flat-square&logo=rust&logoColor=white)](https://www.rust-lang.org)
+[![WGPU](https://img.shields.io/badge/WGPU-30.0-3fb950?style=flat-square&logo=webgpu&logoColor=white)](https://wgpu.rs)
+[![Version](https://img.shields.io/badge/Release-v0.4.0-58a6ff?style=flat-square)](ROADMAP.md)
+[![Platform](https://img.shields.io/badge/Platform-Win%20%7C%20macOS%20%7C%20Linux-555555?style=flat-square)](#building-and-testing)
+[![License](https://img.shields.io/badge/License-MIT%20%2F%20Apache%202.0-007ec6?style=flat-square)](LICENSE-MIT)
+
+[Quick Start](#quick-start) &nbsp;&middot;&nbsp;
+[Demos](#demo-and-screenshots) &nbsp;&middot;&nbsp;
+[Features](#features-in-detail) &nbsp;&middot;&nbsp;
+[CLI Reference](#headless-cli-reference) &nbsp;&middot;&nbsp;
+[Architecture](#architecture) &nbsp;&middot;&nbsp;
+[Roadmap](ROADMAP.md) &nbsp;&middot;&nbsp;
+[Building](#building-and-testing)
 
 </div>
 
@@ -72,6 +79,23 @@ Gnista is a cross-platform, GPU-accelerated 3D point-cloud workstation written i
 | <img src="docs/building.png" width="420" alt="Building facade"> | <img src="docs/from-file.png" width="420" alt="COPC terrain"> |
 
 All four screenshots are rendered headlessly from the checked-in synthetic scenes using `--screenshot`.
+
+### Complex Demo Scenes
+
+Gnista also includes four high-density multi-structure demo scenes (`city`, `bridge`, `industrial`, `canyon`). Run `.\scripts\render_demos.ps1` on a desktop GPU session to batch-render all screenshots and 360-degree turntable GIFs into `docs/`.
+
+| Demo Scene | Points | Description | Launch / Render |
+| --- | :---: | --- | --- |
+| `city` | 120,000 | UTM-scale urban district with 10 skyscrapers, lit window grids, roads, park fountain, boulevard trees | `gnista --demo city` |
+| `bridge` | 100,000 | Suspension/arch bridge spanning a carved river canyon with pylons, cables, hangers, deck, guardrails | `gnista --demo bridge` |
+| `industrial` | 100,000 | Refinery plant with cylindrical storage tanks, conical roofs, overhead pipe racks, flare stack | `gnista --demo industrial` |
+| `canyon` | 120,000 | Layered sedimentary canyon with meandering river channel and terraced rock strata | `gnista --demo canyon` |
+
+```powershell
+# Render a single scene screenshot or 360-degree turntable GIF
+gnista --demo city --screenshot docs/city.png --size 1280x720 --yaw 42 --pitch 28 --distance 0.85
+gnista --demo bridge --export-gif docs/bridge.gif --size 800x450 --fps 12
+```
 
 ---
 
