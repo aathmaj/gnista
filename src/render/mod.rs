@@ -34,11 +34,23 @@ mod shader_tests {
 
     #[test]
     fn shaders_parse_and_validate() {
-        let sources: [(&str, &str, &[Binding]); 1] = [(
-            "points.wgsl",
-            include_str!("points.wgsl"),
-            &[(0, 0, "frame"), (1, 0, "cloud"), (2, 0, "depth_tex")],
-        )];
+        let sources: [(&str, &str, &[Binding]); 3] = [
+            (
+                "points.wgsl",
+                include_str!("points.wgsl"),
+                &[(0, 0, "frame"), (1, 0, "cloud"), (2, 0, "depth_tex")],
+            ),
+            (
+                "oit.wgsl",
+                include_str!("oit.wgsl"),
+                &[(0, 0, "oit_accum"), (0, 1, "oit_reveal")],
+            ),
+            (
+                "splat3d.wgsl",
+                include_str!("splat3d.wgsl"),
+                &[(0, 0, "frame")],
+            ),
+        ];
         for (name, source, expected) in sources {
             let module = naga::front::wgsl::parse_str(source)
                 .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(source)));

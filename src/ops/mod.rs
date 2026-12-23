@@ -17,6 +17,7 @@ pub mod normals;
 pub mod raster;
 pub mod region_grow;
 pub mod registration;
+pub mod rgbd;
 pub mod selection;
 pub mod slice;
 pub mod splat;

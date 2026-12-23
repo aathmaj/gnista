@@ -7,6 +7,7 @@ pub mod e57;
 pub mod las;
 pub mod ply;
 pub mod splat;
+pub mod splat_ply;
 
 #[cfg(feature = "copc")]
 pub mod copc;

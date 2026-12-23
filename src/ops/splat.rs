@@ -96,6 +96,139 @@ pub fn cloud_to_splat(data: &CloudData, progress: &Progress) -> Result<GaussianS
     })
 }
 
+/// Removes low-opacity floater splats and overly large background ellipsoids.
+pub fn prune_splats(splat: &GaussianSplat, min_opacity: f32, max_scale: f32) -> GaussianSplat {
+    let op_min = (min_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let sc_max = if max_scale > 0.0 && max_scale.is_finite() {
+        max_scale
+    } else {
+        f32::INFINITY
+    };
+    let mut out = GaussianSplat::default();
+    for i in 0..splat.len() {
+        let s = splat.scales[i];
+        let max_s = s[0].max(s[1]).max(s[2]);
+        if splat.rgba[i][3] >= op_min && max_s <= sc_max && max_s.is_finite() {
+            out.positions.push(splat.positions[i]);
+            out.scales.push(s);
+            out.rgba.push(splat.rgba[i]);
+            out.rotations.push(splat.rotations[i]);
+        }
+    }
+    out
+}
+
+/// Extracts a watertight volumetric 3D boundary mesh over the occupied splat
+/// voxel grid (supports full 3D objects and rooms, not just 2.5D terrain).
+pub fn splat_to_volumetric_mesh(
+    splat: &GaussianSplat,
+    min_opacity: f32,
+    voxel_size: f64,
+    progress: &Progress,
+) -> Result<TriangleMesh> {
+    use std::collections::{HashMap, HashSet};
+
+    if splat.is_empty() {
+        return Err(Error::invalid("splat is empty"));
+    }
+    let op_min = (min_opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let mut min_p = [f64::INFINITY; 3];
+    let mut max_p = [f64::NEG_INFINITY; 3];
+    let mut valid_count = 0usize;
+    for i in 0..splat.len() {
+        if splat.rgba[i][3] >= op_min {
+            let p = splat.positions[i];
+            for k in 0..3 {
+                min_p[k] = min_p[k].min(p[k] as f64);
+                max_p[k] = max_p[k].max(p[k] as f64);
+            }
+            valid_count += 1;
+        }
+    }
+    if valid_count == 0 {
+        return Err(Error::invalid("no splats survived the opacity threshold"));
+    }
+    let diag = ((max_p[0] - min_p[0]).powi(2)
+        + (max_p[1] - min_p[1]).powi(2)
+        + (max_p[2] - min_p[2]).powi(2))
+    .sqrt()
+    .max(1e-3);
+    let vs = if voxel_size > 0.0 && voxel_size.is_finite() {
+        voxel_size
+    } else {
+        (diag / 48.0).max(1e-3)
+    };
+
+    progress.set_total(splat.len() as u64);
+    progress.set_stage("voxelizing splats");
+    let mut occupied: HashSet<(i64, i64, i64)> = HashSet::new();
+    for i in 0..splat.len() {
+        if i.is_multiple_of(4096) {
+            progress.check()?;
+        }
+        if splat.rgba[i][3] < op_min {
+            continue;
+        }
+        let p = splat.positions[i];
+        let key = (
+            ((p[0] as f64) / vs).floor() as i64,
+            ((p[1] as f64) / vs).floor() as i64,
+            ((p[2] as f64) / vs).floor() as i64,
+        );
+        occupied.insert(key);
+    }
+
+    progress.set_stage("extracting boundary mesh");
+    let mut vertices: Vec<[f64; 3]> = Vec::new();
+    let mut vmap: HashMap<(i64, i64, i64), u32> = HashMap::new();
+    let mut get_v = |corner: (i64, i64, i64)| -> u32 {
+        *vmap.entry(corner).or_insert_with(|| {
+            let idx = vertices.len() as u32;
+            vertices.push([
+                corner.0 as f64 * vs,
+                corner.1 as f64 * vs,
+                corner.2 as f64 * vs,
+            ]);
+            idx
+        })
+    };
+
+    type VoxelCoord = (i64, i64, i64);
+    type FaceDef = (VoxelCoord, [VoxelCoord; 4]);
+    let faces: [FaceDef; 6] = [
+        ((1, 0, 0), [(1, 0, 0), (1, 1, 0), (1, 1, 1), (1, 0, 1)]),
+        ((-1, 0, 0), [(0, 0, 0), (0, 0, 1), (0, 1, 1), (0, 1, 0)]),
+        ((0, 1, 0), [(0, 1, 0), (0, 1, 1), (1, 1, 1), (1, 1, 0)]),
+        ((0, -1, 0), [(0, 0, 0), (1, 0, 0), (1, 0, 1), (0, 0, 1)]),
+        ((0, 0, 1), [(0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)]),
+        ((0, 0, -1), [(0, 0, 0), (0, 1, 0), (1, 1, 0), (1, 0, 0)]),
+    ];
+
+    let mut triangles = Vec::new();
+    for &(vx, vy, vz) in &occupied {
+        for (dir, corners) in &faces {
+            let nb = (vx + dir.0, vy + dir.1, vz + dir.2);
+            if !occupied.contains(&nb) {
+                let a = get_v((vx + corners[0].0, vy + corners[0].1, vz + corners[0].2));
+                let b = get_v((vx + corners[1].0, vy + corners[1].1, vz + corners[1].2));
+                let c = get_v((vx + corners[2].0, vy + corners[2].1, vz + corners[2].2));
+                let d = get_v((vx + corners[3].0, vy + corners[3].1, vz + corners[3].2));
+                triangles.push([a, b, c]);
+                triangles.push([a, c, d]);
+            }
+        }
+    }
+    progress.set_done(splat.len() as u64);
+
+    if triangles.is_empty() {
+        return Err(Error::invalid("volumetric extraction produced no faces"));
+    }
+    Ok(TriangleMesh {
+        vertices,
+        triangles,
+    })
+}
+
 /// Filters out low-opacity floater splats and reconstructs a 2.5D triangle mesh.
 pub fn splat_to_mesh(
     splat: &GaussianSplat,

@@ -910,6 +910,62 @@ impl GnistaApp {
                 }
                 ui.close();
             }
+            if ui.button("Fuse RGB-D / IR Frame…").clicked() {
+                if let Some(color_path) = rfd::FileDialog::new()
+                    .add_filter("Image", &["png", "jpg", "jpeg"])
+                    .pick_file()
+                    && let Some(depth_path) = rfd::FileDialog::new()
+                        .add_filter("Depth PNG", &["png"])
+                        .pick_file()
+                {
+                    self.project.tasks.spawn("Fuse RGB-D/IR", move |_| {
+                        let data = crate::ops::rgbd::fuse_rgbd_pair(
+                            &color_path,
+                            &depth_path,
+                            None,
+                            2,
+                            15.0,
+                        )?;
+                        let cloud = crate::cloud::Cloud::new_in_memory(0, "RGB-D / IR scan", data);
+                        Ok(JobOutcome::Cloud(Box::new(cloud)))
+                    });
+                }
+                ui.close();
+            }
+            if ui
+                .button("Convert .splat -> Volumetric 3D Mesh (.obj)…")
+                .clicked()
+            {
+                if let Some(splat_path) = rfd::FileDialog::new()
+                    .add_filter("3D Gaussian Splat", &["splat", "ply"])
+                    .pick_file()
+                    && let Some(obj_path) = rfd::FileDialog::new()
+                        .add_filter("Wavefront OBJ", &["obj"])
+                        .set_file_name("splat_3d.obj")
+                        .save_file()
+                {
+                    let progress = Progress::new(1);
+                    let res = if crate::formats::splat_ply::is_3dgs_ply(&splat_path) {
+                        crate::formats::splat_ply::read_inria_ply(&splat_path)
+                    } else {
+                        crate::formats::splat::read_splat(&splat_path)
+                    };
+                    match res
+                        .and_then(|s| {
+                            crate::ops::splat::splat_to_volumetric_mesh(&s, 0.2, 0.0, &progress)
+                        })
+                        .and_then(|m| {
+                            crate::ops::mesh::save_obj(&obj_path, &m).map(|()| m.triangles.len())
+                        }) {
+                        Ok(tris) => self.project.log_success(format!(
+                            "Extracted watertight 3D mesh ({tris} triangles) -> {}",
+                            obj_path.display()
+                        )),
+                        Err(e) => self.project.report("Volumetric mesh failed", &e),
+                    }
+                }
+                ui.close();
+            }
             if ui.button("From Video (ffmpeg / brush)…").clicked() {
                 if let Some(video_path) = rfd::FileDialog::new()
                     .add_filter("Video", &["mp4", "mov", "mkv", "avi"])

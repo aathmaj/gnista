@@ -113,6 +113,18 @@ pub struct Cli {
     /// Convert a `.splat` file into a 2.5D triangle mesh (`.obj`): `IN.splat OUT.obj`.
     #[arg(long, value_names = ["IN", "OUT"])]
     pub splat_to_mesh: Option<Vec<PathBuf>>,
+    /// Use watertight volumetric 3D voxel-boundary meshing for `--splat-to-mesh`.
+    #[arg(long)]
+    pub volumetric: bool,
+    /// Fuse synchronized RGB or IR image + depth PNG into a `.splat` model: `COLOR_OR_IR DEPTH OUT.splat`.
+    #[arg(long, value_names = ["COLOR", "DEPTH", "OUT"])]
+    pub fuse_rgbd: Option<Vec<PathBuf>>,
+    /// Prune low-opacity floater splats (supports `.splat` and INRIA 3DGS `.ply`): `IN OUT`.
+    #[arg(long, value_names = ["IN", "OUT"])]
+    pub prune_splat: Option<Vec<PathBuf>>,
+    /// Minimum opacity `[0..1]` for `--prune-splat` and `--splat-to-mesh` (default 0.2).
+    #[arg(long, default_value_t = 0.2)]
+    pub min_opacity: f32,
     /// Extract keyframes from video (`ffmpeg`) and run `brush` 3DGS trainer: `VIDEO OUT.splat`.
     #[arg(long, value_names = ["VIDEO", "OUT"])]
     pub from_video: Option<Vec<PathBuf>>,
@@ -204,6 +216,8 @@ impl Cli {
             && self.export_gif.is_none()
             && self.to_splat.is_none()
             && self.splat_to_mesh.is_none()
+            && self.fuse_rgbd.is_none()
+            && self.prune_splat.is_none()
             && self.from_video.is_none()
             && self.slice.is_none()
             && self.info.is_none()
@@ -289,6 +303,19 @@ impl Cli {
         if let Some(args) = &self.splat_to_mesh {
             let (input, output) = pair(args, "--splat-to-mesh")?;
             return self.splat_to_mesh_cmd(&input, &output);
+        }
+        if let Some(args) = &self.fuse_rgbd {
+            if args.len() != 3 {
+                bail!(
+                    "--fuse-rgbd needs COLOR DEPTH OUT, got {} paths",
+                    args.len()
+                );
+            }
+            return self.fuse_rgbd_cmd(&args[0], &args[1], &args[2]);
+        }
+        if let Some(args) = &self.prune_splat {
+            let (input, output) = pair(args, "--prune-splat")?;
+            return self.prune_splat_cmd(&input, &output);
         }
         if let Some(args) = &self.from_video {
             let (video, output) = pair(args, "--from-video")?;
@@ -876,14 +903,78 @@ impl Cli {
     }
 
     fn splat_to_mesh_cmd(&self, input: &Path, output: &Path) -> anyhow::Result<String> {
-        let splat = crate::formats::splat::read_splat(input)?;
+        let splat = if crate::formats::splat_ply::is_3dgs_ply(input) {
+            crate::formats::splat_ply::read_inria_ply(input)?
+        } else {
+            crate::formats::splat::read_splat(input)?
+        };
         let progress = Progress::new(1);
-        let mesh = crate::ops::splat::splat_to_mesh(&splat, 0.2, self.grid_size, &progress)?;
+        let mesh = if self.volumetric {
+            crate::ops::splat::splat_to_volumetric_mesh(
+                &splat,
+                self.min_opacity,
+                self.grid_size,
+                &progress,
+            )?
+        } else {
+            crate::ops::splat::splat_to_mesh(&splat, self.min_opacity, self.grid_size, &progress)?
+        };
         crate::ops::mesh::save_obj(output, &mesh)?;
         Ok(format!(
             "converted {} splats -> {} triangles ({})",
             splat.len(),
             mesh.triangles.len(),
+            output.display()
+        ))
+    }
+
+    fn fuse_rgbd_cmd(
+        &self,
+        color_path: &Path,
+        depth_path: &Path,
+        output: &Path,
+    ) -> anyhow::Result<String> {
+        let data = crate::ops::rgbd::fuse_rgbd_pair(color_path, depth_path, None, 1, 15.0)?;
+        let progress = Progress::new(1);
+        let splat = crate::ops::splat::cloud_to_splat(&data, &progress)?;
+        if output
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("ply"))
+        {
+            crate::formats::splat_ply::write_inria_ply(output, &splat)?;
+        } else {
+            crate::formats::splat::write_splat(output, &splat)?;
+        }
+        Ok(format!(
+            "fused {} RGB-D/IR pixels -> {} Gaussian splats ({})",
+            data.len(),
+            splat.len(),
+            output.display()
+        ))
+    }
+
+    fn prune_splat_cmd(&self, input: &Path, output: &Path) -> anyhow::Result<String> {
+        let splat = if crate::formats::splat_ply::is_3dgs_ply(input) {
+            crate::formats::splat_ply::read_inria_ply(input)?
+        } else {
+            crate::formats::splat::read_splat(input)?
+        };
+        let pruned = crate::ops::splat::prune_splats(&splat, self.min_opacity, f32::INFINITY);
+        if output
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("ply"))
+        {
+            crate::formats::splat_ply::write_inria_ply(output, &pruned)?;
+        } else {
+            crate::formats::splat::write_splat(output, &pruned)?;
+        }
+        Ok(format!(
+            "pruned {} -> {} splats (min_opacity {:.2}) -> {}",
+            splat.len(),
+            pruned.len(),
+            self.min_opacity,
             output.display()
         ))
     }
