@@ -40,6 +40,7 @@ pub struct PackedCloud {
     pub origin: [f64; 3],
     pub positions: Arc<Vec<[f32; 3]>>,
     pub colors: Arc<Vec<[u8; 4]>>,
+    pub normal_lighting: bool,
 }
 
 impl PackedCloud {
@@ -47,6 +48,15 @@ impl PackedCloud {
         self.revision == cloud.revision
             && &self.spec == spec
             && self.positions.len() == cloud.data.len()
+    }
+
+    pub fn matches_lit(
+        &self,
+        cloud: &Cloud,
+        spec: &RenderColorSpec,
+        normal_lighting: bool,
+    ) -> bool {
+        self.matches(cloud, spec) && self.normal_lighting == normal_lighting
     }
 
     pub fn to_snapshot(&self, id: u64, opacity: f32) -> CloudSnapshot {
@@ -412,6 +422,17 @@ fn ramp_color(map: ColorMap, t: f32) -> [u8; 4] {
 
 /// Converts a cloud to RTE relative positions plus RGBA colours.
 pub fn pack_cloud(_id: u64, cloud: &Cloud, spec: &RenderColorSpec) -> PackedCloud {
+    pack_cloud_lit(_id, cloud, spec, false)
+}
+
+/// Converts a cloud to RTE relative positions plus RGBA colours, optionally
+/// modulated by Lambertian normal lighting when PCA normals are present.
+pub fn pack_cloud_lit(
+    _id: u64,
+    cloud: &Cloud,
+    spec: &RenderColorSpec,
+    normal_lighting: bool,
+) -> PackedCloud {
     let data = &cloud.data;
     let origin = cloud.bounds.center();
     let n = data.len();
@@ -424,13 +445,25 @@ pub fn pack_cloud(_id: u64, cloud: &Cloud, spec: &RenderColorSpec) -> PackedClou
         ]);
     }
     let coloring = crate::cloud::evaluate(cloud, spec);
-    let colors = Arc::new(colors_for(cloud, &coloring, spec, n));
+    let mut raw_colors = colors_for(cloud, &coloring, spec, n);
+    if normal_lighting && let Some(normals) = &data.normals {
+        // Directional sun from upper-front-left.
+        let sun = [-0.408_f32, -0.510, 0.757];
+        for (c, nrm) in raw_colors.iter_mut().zip(normals.iter()) {
+            let ndotl = (nrm[0] * sun[0] + nrm[1] * sun[1] + nrm[2] * sun[2]).max(0.0);
+            let shade = (0.32 + 0.68 * ndotl).clamp(0.0, 1.0);
+            c[0] = ((c[0] as f32) * shade).round() as u8;
+            c[1] = ((c[1] as f32) * shade).round() as u8;
+            c[2] = ((c[2] as f32) * shade).round() as u8;
+        }
+    }
     PackedCloud {
         revision: cloud.revision,
         spec: spec.clone(),
         origin,
         positions: Arc::new(positions),
-        colors,
+        colors: Arc::new(raw_colors),
+        normal_lighting,
     }
 }
 
@@ -466,9 +499,9 @@ pub fn snapshot_filtered(
         }
         let spec = project.color_spec(id).unwrap_or(RenderColorSpec::Rgb);
         // Repack only when the geometry revision or the colour spec changed.
-        let hit = cache
-            .iter()
-            .position(|(cid, p)| *cid == id && p.matches(&scene.cloud, &spec));
+        let hit = cache.iter().position(|(cid, p)| {
+            *cid == id && p.matches_lit(&scene.cloud, &spec, project.view.normal_lighting)
+        });
         let packed = match hit {
             Some(i) => {
                 let packed = cache[i].1.clone();
@@ -478,7 +511,7 @@ pub fn snapshot_filtered(
                 packed
             }
             None => {
-                let packed = pack_cloud(id, &scene.cloud, &spec);
+                let packed = pack_cloud_lit(id, &scene.cloud, &spec, project.view.normal_lighting);
                 cache.retain(|(cid, _)| *cid != id);
                 cache.push((id, packed.clone()));
                 packed
@@ -889,6 +922,24 @@ impl Viewport {
             project.picked_point = None;
             return;
         }
+        if project.split_compare.enabled {
+            let div_x =
+                rect.left() + rect.width() * project.split_compare.divider.clamp(0.08, 0.92);
+            let handle_rect =
+                Rect::from_center_size(Pos2::new(div_x, rect.center().y), egui::vec2(26.0, 56.0));
+            let div_resp = ui.interact(
+                handle_rect,
+                egui::Id::unique("gnista-split-divider"),
+                Sense::drag(),
+            );
+            if div_resp.dragged() {
+                if let Some(pos) = ui.input(|i| i.pointer.hover_pos()) {
+                    project.split_compare.divider =
+                        ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.08, 0.92);
+                }
+                return;
+            }
+        }
         let drag = ui.input(|i| i.pointer.delta());
         let modifiers = ui.input(|i| i.modifiers);
         if modifiers.shift {
@@ -1057,6 +1108,7 @@ impl Viewport {
             draw_scale_bar(&painter, rect, &project.camera);
             draw_north_arrow(&painter, rect, &project.camera);
         }
+        draw_mesh_overlays(&painter, rect, project);
         self.draw_hud(&painter, rect, project);
     }
 
@@ -1256,7 +1308,8 @@ impl Viewport {
                 .right_id
                 .or_else(|| ids.get(1).copied())
                 .or(left_id);
-            let mid_x = rect.center().x;
+            let mid_x =
+                rect.left() + rect.width() * project.split_compare.divider.clamp(0.08, 0.92);
             let left_rect = Rect::from_min_max(rect.min, Pos2::new(mid_x - 1.0, rect.bottom()));
             let right_rect = Rect::from_min_max(Pos2::new(mid_x + 1.0, rect.top()), rect.max);
 
@@ -1299,6 +1352,22 @@ impl Viewport {
                 ],
                 Stroke::new(2.0, crate::ui::theme::ACCENT),
             );
+            let handle_rect =
+                Rect::from_center_size(Pos2::new(mid_x, rect.center().y), egui::vec2(18.0, 42.0));
+            ui.painter().rect(
+                handle_rect,
+                9.0,
+                Color32::from_rgb(24, 28, 36),
+                Stroke::new(1.5, crate::ui::theme::ACCENT),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().text(
+                handle_rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "⋮",
+                egui::FontId::proportional(14.0),
+                crate::ui::theme::TEXT,
+            );
             return;
         }
         let viewport = [rect.width().max(1.0), rect.height().max(1.0)];
@@ -1316,6 +1385,37 @@ impl Viewport {
         };
         ui.painter()
             .add(egui_wgpu::Callback::new_paint_callback(rect, callback));
+    }
+}
+
+/// Projects visible 3D triangle meshes as wireframe overlays in the viewport.
+fn draw_mesh_overlays(painter: &egui::Painter, rect: Rect, project: &Project) {
+    if project.meshes.is_empty() {
+        return;
+    }
+    let viewport = [rect.width().max(1.0), rect.height().max(1.0)];
+    let stroke = Stroke::new(1.0, Color32::from_rgba_unmultiplied(88, 166, 255, 130));
+    let proj = |p: [f64; 3]| -> Option<Pos2> {
+        crate::render::projection::project_point(&project.camera, viewport, p)
+            .map(|(x, y, _)| Pos2::new(rect.left() + x, rect.top() + y))
+    };
+    for (_name, mesh, visible) in &project.meshes {
+        if !*visible || mesh.triangles.is_empty() {
+            continue;
+        }
+        let stride = (mesh.triangles.len() / 20_000).max(1);
+        for tri in mesh.triangles.iter().step_by(stride) {
+            let (Some(a), Some(b), Some(c)) = (
+                proj(mesh.vertices[tri[0] as usize]),
+                proj(mesh.vertices[tri[1] as usize]),
+                proj(mesh.vertices[tri[2] as usize]),
+            ) else {
+                continue;
+            };
+            painter.line_segment([a, b], stroke);
+            painter.line_segment([b, c], stroke);
+            painter.line_segment([c, a], stroke);
+        }
     }
 }
 

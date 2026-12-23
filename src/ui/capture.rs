@@ -25,10 +25,11 @@ pub fn clamp_size(width: f32, height: f32) -> [u32; 2] {
     [w as u32, h as u32]
 }
 
-/// Renders the current view of `project` at `size` and writes it to `path`.
-///
-/// Returns the number of points that reached the image.
-pub fn save_viewport_png(project: &Project, size: [u32; 2], path: &Path) -> Result<u64, Error> {
+/// Renders the current view of `project` at `size` and returns `(width, height, rgba_bytes, cloud_count)`.
+pub fn render_viewport_rgba(
+    project: &Project,
+    size: [u32; 2],
+) -> Result<(u32, u32, Vec<u8>, u64), Error> {
     let clouds: Vec<UploadedCloud> = project
         .scenes
         .iter()
@@ -54,12 +55,43 @@ pub fn save_viewport_png(project: &Project, size: [u32; 2], path: &Path) -> Resu
         BACKGROUND,
         project.vram_budget,
     )?;
+    Ok((width, height, rgba, clouds.len() as u64))
+}
+
+/// Renders the current view of `project` at `size` and writes it to `path`.
+///
+/// Returns the number of points that reached the image.
+pub fn save_viewport_png(project: &Project, size: [u32; 2], path: &Path) -> Result<u64, Error> {
+    let (width, height, rgba, count) = render_viewport_rgba(project, size)?;
     let buffer = image::RgbaImage::from_raw(width, height, rgba)
         .ok_or_else(|| Error::Invalid("captured image has the wrong size".to_string()))?;
     buffer
         .save(path)
         .map_err(|e| Error::invalid(format!("writing {}: {e}", path.display())))?;
-    Ok(clouds.len() as u64)
+    Ok(count)
+}
+
+/// Encodes RGBA frames as an animated GIF at `fps` frames per second.
+pub fn save_gif(frames: &[(u32, u32, Vec<u8>)], fps: f32, path: &Path) -> Result<(), Error> {
+    if frames.is_empty() {
+        return Err(Error::Invalid("no frames to encode".to_string()));
+    }
+    let file = std::fs::File::create(path)?;
+    let mut encoder = image::codecs::gif::GifEncoder::new_with_speed(file, 10);
+    encoder
+        .set_repeat(image::codecs::gif::Repeat::Infinite)
+        .map_err(|e| Error::invalid(format!("GIF repeat: {e}")))?;
+    let delay_ms = (1000.0 / fps.clamp(1.0, 60.0)).round() as u32;
+    let delay = image::Delay::from_numer_denom_ms(delay_ms, 1);
+    for (w, h, rgba) in frames {
+        let img = image::RgbaImage::from_raw(*w, *h, rgba.clone())
+            .ok_or_else(|| Error::Invalid("GIF frame size mismatch".to_string()))?;
+        let frame = image::Frame::from_parts(img, 0, 0, delay);
+        encoder
+            .encode_frame(frame)
+            .map_err(|e| Error::invalid(format!("GIF encode: {e}")))?;
+    }
+    Ok(())
 }
 
 /// Default file name of a capture, e.g. `gnista-2024-05-01_101500.png`.

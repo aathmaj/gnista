@@ -50,11 +50,24 @@ pub struct Notice {
 pub const CONSOLE_CAPACITY: usize = 2_000;
 
 /// Side-by-side dual-viewport comparison state (synchronized cameras).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct SplitCompare {
     pub enabled: bool,
     pub left_id: Option<u64>,
     pub right_id: Option<u64>,
+    /// Horizontal split position in `0.08..=0.92`.
+    pub divider: f32,
+}
+
+impl Default for SplitCompare {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            left_id: None,
+            right_id: None,
+            divider: 0.5,
+        }
+    }
 }
 
 /// Attributes of a picked or hovered point in the 3D viewport.
@@ -103,6 +116,8 @@ pub struct Project {
     pub slice_request: Option<(u64, SliceMode)>,
     /// Dual-viewport side-by-side comparison mode.
     pub split_compare: SplitCompare,
+    /// 3D triangle mesh overlays (`(name, mesh, visible)`).
+    pub meshes: Vec<(String, crate::ops::mesh::TriangleMesh, bool)>,
     dirty: bool,
 }
 
@@ -134,6 +149,7 @@ impl Project {
             slice: SliceSweep::default(),
             slice_request: None,
             split_compare: SplitCompare::default(),
+            meshes: Vec::new(),
             dirty: false,
         };
         project.view.point_budget = 50_000_000;

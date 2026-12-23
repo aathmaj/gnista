@@ -101,6 +101,12 @@ pub struct Cli {
     /// Render a multi-cloud sequence (from `--demo` or `--render`) to numbered PNGs in `DIR`.
     #[arg(long, value_name = "DIR")]
     pub export_sequence: Option<PathBuf>,
+    /// Render a multi-cloud sequence (or 360° turntable of `--demo`/`--render`) to an animated GIF.
+    #[arg(long, value_name = "OUT.gif")]
+    pub export_gif: Option<PathBuf>,
+    /// Frame rate for `--export-gif` (default 12).
+    #[arg(long, default_value_t = 12.0)]
+    pub fps: f32,
     /// Maximum normal deviation between neighbours, in degrees.
     #[arg(long, default_value_t = 15.0, value_name = "DEG")]
     pub angle: f32,
@@ -186,6 +192,7 @@ impl Cli {
             && self.dem.is_none()
             && self.contours.is_none()
             && self.export_sequence.is_none()
+            && self.export_gif.is_none()
             && self.slice.is_none()
             && self.info.is_none()
             && self.write.is_none()
@@ -259,6 +266,9 @@ impl Cli {
         }
         if let Some(dir) = &self.export_sequence {
             return self.export_sequence_dir(dir);
+        }
+        if let Some(path) = &self.export_gif {
+            return self.export_sequence_gif(path);
         }
         if let Some(args) = &self.slice {
             let (input, output) = pair(args, "--slice")?;
@@ -749,6 +759,79 @@ impl Cli {
             "exported {} sequence frames ({width}x{height}) to {}",
             clouds.len(),
             dir.display()
+        ))
+    }
+
+    /// Renders a multi-cloud sequence (or 36-frame 360° turntable if 1 cloud) to an animated GIF.
+    fn export_sequence_gif(&self, output: &Path) -> anyhow::Result<String> {
+        let (width, height) = parse_size(&self.size)?;
+        let (clouds, specs) = match &self.render {
+            Some(input) => {
+                let clouds = vec![self.load(input)?];
+                let specs = clouds.iter().map(auto_color_spec).collect();
+                (clouds, specs)
+            }
+            None => {
+                let clouds = self.demo_clouds()?;
+                let spec =
+                    crate::examples::SampleKind::parse(self.demo.as_deref().unwrap_or("terrain"))
+                        .map(|kind| kind.color_spec())
+                        .unwrap_or(crate::cloud::RenderColorSpec::Rgb);
+                let specs = vec![spec; clouds.len()];
+                (clouds, specs)
+            }
+        };
+        if clouds.is_empty() {
+            bail!("no clouds to export");
+        }
+        let mut options = crate::examples::RenderOptions {
+            width,
+            height,
+            yaw: self.yaw,
+            pitch: self.pitch,
+            ..Default::default()
+        };
+        options.view.point_size = self.point_size.max(1.0);
+        options.view.edl.enabled = self.edl;
+        if let Some(strength) = self.edl_strength {
+            options.view.edl.strength = strength;
+        }
+        if let Some(distance) = self.distance {
+            options.distance = distance;
+        }
+        if let Some(name) = &self.edl_preset {
+            let preset = crate::render::edl::find(name)
+                .ok_or_else(|| anyhow::anyhow!("unknown EDL preset '{name}'"))?;
+            crate::render::edl::apply_preset(&preset, &mut options.view.edl);
+        }
+
+        let mut frames = Vec::new();
+        if clouds.len() == 1 {
+            let steps = 36;
+            for i in 0..steps {
+                options.yaw = self.yaw + (i as f64) * (360.0 / steps as f64);
+                let snap = crate::examples::gpu::render(&clouds, &specs, &options)
+                    .map_err(|e| anyhow::anyhow!("rendering frame {i}: {e}"))?;
+                frames.push((snap.width, snap.height, snap.rgba));
+            }
+        } else {
+            for (idx, (cloud, spec)) in clouds.iter().zip(specs.iter()).enumerate() {
+                let snap = crate::examples::gpu::render(
+                    std::slice::from_ref(cloud),
+                    std::slice::from_ref(spec),
+                    &options,
+                )
+                .map_err(|e| anyhow::anyhow!("rendering frame {idx}: {e}"))?;
+                frames.push((snap.width, snap.height, snap.rgba));
+            }
+        }
+        crate::ui::capture::save_gif(&frames, self.fps, output)
+            .map_err(|e| anyhow::anyhow!("writing {}: {e}", output.display()))?;
+        Ok(format!(
+            "exported {} GIF frames ({width}x{height} @ {:.0} fps) -> {}",
+            frames.len(),
+            self.fps,
+            output.display()
         ))
     }
 

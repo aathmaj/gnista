@@ -43,12 +43,13 @@ This document tracks what has been shipped in Gnista through **v0.4.0** and the 
 ## 🗺️ Path to v1.0
 
 ### v0.5 – WebGPU Demo, Video Export, 3D Mesh Overlays & Shading
+- [x] **Direct GIF Encoding**: Export `--export-gif`, Sequence bar, and Flight Line flythroughs directly to animated `.gif` (`image` GIF encoder).
+- [x] **3D Mesh Viewport Rendering**: Render reconstructed 2.5D surfaces and imported `.obj`/`.stl` meshes as wireframe overlays alongside point clouds (`Process ▸ Mesh / Raster`).
+- [x] **Normal-Lit / EDL Hybrid Shading**: Optional Lambertian surface shading when PCA normals are available (`Lit` toolbar toggle / `ViewSettings::normal_lighting`).
+- [x] **Swipe-Divider Overlay Mode**: Interactive draggable vertical swipe handle on Split-Screen Compare (`SplitCompare::divider`).
+- [x] **Cross-Platform Release CI**: GitHub Actions release workflow (`.github/workflows/release.yml`) building Windows, macOS, and Linux binaries on `v*` tags.
 - [ ] **WebAssembly / WebGPU Browser Demo**: Zero-install `eframe` + `wgpu` web build (`gnista.dev`) with drag-and-drop `.laz`/`.ply` and built-in demo scenes.
-- [ ] **Direct Video / GIF Encoding**: Export `--export-sequence` and Flight Line flythroughs directly to `.mp4` / `.gif` (via `gif` crate or `ffmpeg` integration).
-- [ ] **3D Mesh Viewport Rendering**: Render reconstructed 2.5D surfaces and imported `.obj`/`.stl` meshes as wireframe or shaded triangles alongside point clouds.
-- [ ] **Normal-Lit / EDL Hybrid Shading**: Optional Lambertian / Blinn-Phong surface shading when PCA normals are available.
-- [ ] **Swipe-Divider Overlay Mode**: Interactive vertical swipe handle on top of side-by-side Split-Screen Compare.
-- [ ] **Hero Demo Media & Automated Releases**: 15s README hero GIF/video and GitHub Actions binary builds via `cargo-dist` (`winget`, `brew`, AppImage).
+- [ ] **MP4 Video Encoding & Hero Demo Media**: Optional `ffmpeg` MP4 muxing and 15s README hero GIF/video.
 
 ### v0.6 – Project Sessions, Robotics & 3D Gaussian Splatting
 - [ ] **Project Bundles (`.gnista`)**: Save and restore full workstation sessions (cloud paths, transforms, scalar specs, clip box, flight keyframes, opacity, camera).

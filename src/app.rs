@@ -186,10 +186,18 @@ impl GnistaApp {
             self.sequence.export_requested = false;
             self.export_sequence_frames();
         }
+        if self.sequence.export_gif_requested {
+            self.sequence.export_gif_requested = false;
+            self.export_sequence_gif();
+        }
         self.flight.tick(&mut self.project, dt);
         if self.flight.export_requested {
             self.flight.export_requested = false;
             self.export_flight_frames();
+        }
+        if self.flight.export_gif_requested {
+            self.flight.export_gif_requested = false;
+            self.export_flight_gif();
         }
         if self.sequence.playing || self.flight.playing {
             ctx.request_repaint();
@@ -739,6 +747,8 @@ impl GnistaApp {
                 ui.separator();
                 ui.add(egui::Slider::new(&mut self.project.view.point_size, 1.0..=10.0).text("pt"));
                 ui.checkbox(&mut self.project.view.edl.enabled, "EDL");
+                ui.checkbox(&mut self.project.view.normal_lighting, "Lit")
+                    .on_hover_text("Lambertian normal-lit shading (requires PCA normals)");
                 ui.checkbox(&mut self.project.split_compare.enabled, "Split");
                 ui.separator();
                 ui.menu_button("Process", |ui| self.process_menu(ui));
@@ -856,6 +866,52 @@ impl GnistaApp {
             }
         });
         ui.menu_button("Mesh / Raster", |ui| {
+            if ui.button("Preview 2.5D Mesh in Viewport").clicked() {
+                if let Some(cloud) = self.project.tree.cloud(id) {
+                    let progress = Progress::new(1);
+                    match crate::ops::mesh::reconstruct_25d_mesh(&cloud.data, 0.0, &progress) {
+                        Ok(mesh) => {
+                            let tris = mesh.triangles.len();
+                            self.project.meshes.push((
+                                format!("{} [2.5D mesh]", cloud.meta.name),
+                                mesh,
+                                true,
+                            ));
+                            self.project
+                                .log_success(format!("Added 2.5D mesh overlay ({tris} triangles)"));
+                        }
+                        Err(e) => self.project.report("2.5D mesh failed", &e),
+                    }
+                }
+                ui.close();
+            }
+            if ui.button("Load OBJ/STL Mesh Overlay…").clicked() {
+                if let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Mesh", &["obj", "stl"])
+                    .pick_file()
+                {
+                    match crate::ops::mesh::load_mesh(&path) {
+                        Ok(mesh) => {
+                            let tris = mesh.triangles.len();
+                            let name = path
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("mesh")
+                                .to_string();
+                            self.project.meshes.push((name, mesh, true));
+                            self.project
+                                .log_success(format!("Loaded mesh overlay ({tris} triangles)"));
+                        }
+                        Err(e) => self.project.report("Mesh load failed", &e),
+                    }
+                }
+                ui.close();
+            }
+            if !self.project.meshes.is_empty() && ui.button("Clear Mesh Overlays").clicked() {
+                self.project.meshes.clear();
+                ui.close();
+            }
+            ui.separator();
             if ui.button("Reconstruct 2.5D Mesh (OBJ)…").clicked() {
                 if let Some(cloud) = self.project.tree.cloud(id)
                     && let Some(path) = rfd::FileDialog::new()
@@ -1455,6 +1511,96 @@ impl GnistaApp {
             "Exported {saved}/{total_frames} flight frames to {}",
             folder.display()
         ));
+    }
+
+    fn export_sequence_gif(&mut self) {
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter("GIF", &["gif"])
+            .set_file_name("sequence.gif");
+        if let Some(dir) = &self.last_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.save_file() else {
+            return;
+        };
+        if !self.sequence.is_active() {
+            self.sequence.start(&mut self.project);
+        }
+        let count = self.sequence.frames().len();
+        if count < 2 {
+            return;
+        }
+        let rect = self.viewport.dock.view_rect;
+        let size = crate::ui::capture::clamp_size(rect.width(), rect.height());
+        let was_playing = self.sequence.playing;
+        self.sequence.playing = false;
+        let mut frames = Vec::with_capacity(count);
+        for idx in 0..count {
+            if idx > 0 {
+                self.sequence.step(&mut self.project, 1);
+            }
+            match crate::ui::capture::render_viewport_rgba(&self.project, size) {
+                Ok((w, h, rgba, _)) => frames.push((w, h, rgba)),
+                Err(err) => {
+                    self.project.report("Sequence GIF failed", &err);
+                    self.sequence.playing = was_playing;
+                    return;
+                }
+            }
+        }
+        self.sequence.playing = was_playing;
+        match crate::ui::capture::save_gif(&frames, self.sequence.fps, &path) {
+            Ok(()) => self.project.log_success(format!(
+                "Exported {} frames to {}",
+                frames.len(),
+                path.display()
+            )),
+            Err(err) => self.project.report("Sequence GIF failed", &err),
+        }
+    }
+
+    fn export_flight_gif(&mut self) {
+        if self.flight.keyframes.len() < 2 {
+            return;
+        }
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter("GIF", &["gif"])
+            .set_file_name("flight.gif");
+        if let Some(dir) = &self.last_dir {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.save_file() else {
+            return;
+        };
+        let rect = self.viewport.dock.view_rect;
+        let size = crate::ui::capture::clamp_size(rect.width(), rect.height());
+        let fps = 15.0;
+        let total_frames = ((self.flight.duration_secs * fps).round() as usize).clamp(2, 300);
+        let saved_cam = self.project.camera.clone();
+        let mut frames = Vec::with_capacity(total_frames);
+        for idx in 0..total_frames {
+            let u = idx as f32 / (total_frames - 1) as f32;
+            if let Some(cam) = self.flight.sample_camera(u, &saved_cam) {
+                self.project.camera = cam;
+            }
+            match crate::ui::capture::render_viewport_rgba(&self.project, size) {
+                Ok((w, h, rgba, _)) => frames.push((w, h, rgba)),
+                Err(err) => {
+                    self.project.camera = saved_cam;
+                    self.project.report("Flight GIF failed", &err);
+                    return;
+                }
+            }
+        }
+        self.project.camera = saved_cam;
+        match crate::ui::capture::save_gif(&frames, fps, &path) {
+            Ok(()) => self.project.log_success(format!(
+                "Exported {} frames to {}",
+                frames.len(),
+                path.display()
+            )),
+            Err(err) => self.project.report("Flight GIF failed", &err),
+        }
     }
 
     fn export_dem_dialog(&mut self, id: u64, hillshade: bool) {

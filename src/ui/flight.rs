@@ -50,6 +50,7 @@ pub struct FlightPath {
     pub looping: bool,
     pub time: f32,
     pub export_requested: bool,
+    pub export_gif_requested: bool,
 }
 
 impl Default for FlightPath {
@@ -62,6 +63,7 @@ impl Default for FlightPath {
             looping: true,
             time: 0.0,
             export_requested: false,
+            export_gif_requested: false,
         }
     }
 }
@@ -169,6 +171,13 @@ impl FlightPath {
                     .clicked()
                 {
                     self.export_requested = true;
+                }
+                if ui
+                    .button("Export GIF…")
+                    .on_hover_text("Render this flight path as an animated GIF")
+                    .clicked()
+                {
+                    self.export_gif_requested = true;
                 }
             } else {
                 ui.label(

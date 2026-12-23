@@ -32,6 +32,8 @@ pub struct Sequence {
     clock: f32,
     /// Set when the user clicks "Export PNGs"; drained by the app shell.
     pub export_requested: bool,
+    /// Set when the user clicks "Export GIF"; drained by the app shell.
+    pub export_gif_requested: bool,
 }
 
 impl Default for Sequence {
@@ -46,6 +48,7 @@ impl Default for Sequence {
             restore: Vec::new(),
             clock: 0.0,
             export_requested: false,
+            export_gif_requested: false,
         }
     }
 }
@@ -237,6 +240,13 @@ impl Sequence {
                     .clicked()
                 {
                     self.export_requested = true;
+                }
+                if ui
+                    .button("Export GIF…")
+                    .on_hover_text("Render the sequence as an animated GIF")
+                    .clicked()
+                {
+                    self.export_gif_requested = true;
                 }
             }
         });

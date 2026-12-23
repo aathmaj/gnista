@@ -128,6 +128,9 @@ pub struct ViewSettings {
     pub clip: ClipBox,
     pub edl: EdlSettings,
     pub sky: SkySettings,
+    /// Optional Lambertian normal-lit shading when PCA normals are present.
+    #[serde(default)]
+    pub normal_lighting: bool,
 }
 
 impl Default for ViewSettings {
@@ -141,6 +144,7 @@ impl Default for ViewSettings {
             clip: ClipBox::default(),
             edl: EdlSettings::default(),
             sky: SkySettings::default(),
+            normal_lighting: false,
         }
     }
 }
