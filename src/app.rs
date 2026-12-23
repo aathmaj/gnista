@@ -865,6 +865,70 @@ impl GnistaApp {
                 ui.close();
             }
         });
+        ui.menu_button("Gaussian Splat", |ui| {
+            if ui.button("Convert Cloud -> .splat…").clicked() {
+                if let Some(cloud) = self.project.tree.cloud(id).cloned()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .add_filter("3D Gaussian Splat", &["splat"])
+                        .set_file_name("model.splat")
+                        .save_file()
+                {
+                    let progress = Progress::new(1);
+                    match crate::ops::splat::cloud_to_splat(&cloud.data, &progress).and_then(|s| {
+                        crate::formats::splat::write_splat(&path, &s).map(|()| s.len())
+                    }) {
+                        Ok(n) => self.project.log_success(format!(
+                            "Exported {n} Gaussian splats to {}",
+                            path.display()
+                        )),
+                        Err(e) => self.project.report("Splat export failed", &e),
+                    }
+                }
+                ui.close();
+            }
+            if ui.button("Convert .splat -> Mesh (.obj)…").clicked() {
+                if let Some(splat_path) = rfd::FileDialog::new()
+                    .add_filter("3D Gaussian Splat", &["splat"])
+                    .pick_file()
+                    && let Some(obj_path) = rfd::FileDialog::new()
+                        .add_filter("Wavefront OBJ", &["obj"])
+                        .set_file_name("splat_mesh.obj")
+                        .save_file()
+                {
+                    let progress = Progress::new(1);
+                    match crate::formats::splat::read_splat(&splat_path)
+                        .and_then(|s| crate::ops::splat::splat_to_mesh(&s, 0.2, 0.0, &progress))
+                        .and_then(|m| {
+                            crate::ops::mesh::save_obj(&obj_path, &m).map(|()| m.triangles.len())
+                        }) {
+                        Ok(tris) => self.project.log_success(format!(
+                            "Converted .splat -> {tris} triangles ({})",
+                            obj_path.display()
+                        )),
+                        Err(e) => self.project.report("Splat-to-mesh failed", &e),
+                    }
+                }
+                ui.close();
+            }
+            if ui.button("From Video (ffmpeg / brush)…").clicked() {
+                if let Some(video_path) = rfd::FileDialog::new()
+                    .add_filter("Video", &["mp4", "mov", "mkv", "avi"])
+                    .pick_file()
+                    && let Some(out_splat) = rfd::FileDialog::new()
+                        .add_filter("3D Gaussian Splat", &["splat"])
+                        .set_file_name("video_scene.splat")
+                        .save_file()
+                {
+                    self.project.tasks.spawn("Video -> 3DGS", move |progress| {
+                        let msg =
+                            crate::ops::splat::video_to_splat(&video_path, &out_splat, progress)?;
+                        let cloud = crate::formats::splat::read_cloud(&out_splat, msg)?;
+                        Ok(JobOutcome::Cloud(Box::new(cloud)))
+                    });
+                }
+                ui.close();
+            }
+        });
         ui.menu_button("Mesh / Raster", |ui| {
             if ui.button("Preview 2.5D Mesh in Viewport").clicked() {
                 if let Some(cloud) = self.project.tree.cloud(id) {

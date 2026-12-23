@@ -19,3 +19,4 @@ pub mod region_grow;
 pub mod registration;
 pub mod selection;
 pub mod slice;
+pub mod splat;

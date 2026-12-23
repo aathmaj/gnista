@@ -6,6 +6,7 @@ pub mod csv_export;
 pub mod e57;
 pub mod las;
 pub mod ply;
+pub mod splat;
 
 #[cfg(feature = "copc")]
 pub mod copc;
@@ -20,6 +21,7 @@ pub enum PointFormat {
     Copc,
     E57,
     Ply,
+    Splat,
     Csv,
     Xyz,
     Txt,
@@ -38,6 +40,7 @@ impl PointFormat {
             "copc" | "copc.laz" => Some(PointFormat::Copc),
             "e57" => Some(PointFormat::E57),
             "ply" => Some(PointFormat::Ply),
+            "splat" => Some(PointFormat::Splat),
             "csv" => Some(PointFormat::Csv),
             "xyz" => Some(PointFormat::Xyz),
             "txt" => Some(PointFormat::Txt),
@@ -52,6 +55,7 @@ impl PointFormat {
             PointFormat::Copc => "COPC",
             PointFormat::E57 => "E57",
             PointFormat::Ply => "PLY",
+            PointFormat::Splat => "SPLAT",
             PointFormat::Csv => "CSV",
             PointFormat::Xyz => "XYZ",
             PointFormat::Txt => "Text",

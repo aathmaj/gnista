@@ -107,6 +107,15 @@ pub struct Cli {
     /// Frame rate for `--export-gif` (default 12).
     #[arg(long, default_value_t = 12.0)]
     pub fps: f32,
+    /// Convert a point cloud or spatial/IR scan to 3D Gaussian Splat (`.splat`): `IN OUT.splat`.
+    #[arg(long, value_names = ["IN", "OUT"])]
+    pub to_splat: Option<Vec<PathBuf>>,
+    /// Convert a `.splat` file into a 2.5D triangle mesh (`.obj`): `IN.splat OUT.obj`.
+    #[arg(long, value_names = ["IN", "OUT"])]
+    pub splat_to_mesh: Option<Vec<PathBuf>>,
+    /// Extract keyframes from video (`ffmpeg`) and run `brush` 3DGS trainer: `VIDEO OUT.splat`.
+    #[arg(long, value_names = ["VIDEO", "OUT"])]
+    pub from_video: Option<Vec<PathBuf>>,
     /// Maximum normal deviation between neighbours, in degrees.
     #[arg(long, default_value_t = 15.0, value_name = "DEG")]
     pub angle: f32,
@@ -193,6 +202,9 @@ impl Cli {
             && self.contours.is_none()
             && self.export_sequence.is_none()
             && self.export_gif.is_none()
+            && self.to_splat.is_none()
+            && self.splat_to_mesh.is_none()
+            && self.from_video.is_none()
             && self.slice.is_none()
             && self.info.is_none()
             && self.write.is_none()
@@ -269,6 +281,22 @@ impl Cli {
         }
         if let Some(path) = &self.export_gif {
             return self.export_sequence_gif(path);
+        }
+        if let Some(args) = &self.to_splat {
+            let (input, output) = pair(args, "--to-splat")?;
+            return self.cloud_to_splat_cmd(&input, &output);
+        }
+        if let Some(args) = &self.splat_to_mesh {
+            let (input, output) = pair(args, "--splat-to-mesh")?;
+            return self.splat_to_mesh_cmd(&input, &output);
+        }
+        if let Some(args) = &self.from_video {
+            let (video, output) = pair(args, "--from-video")?;
+            return Ok(crate::ops::splat::video_to_splat(
+                &video,
+                &output,
+                &Progress::new(1),
+            )?);
         }
         if let Some(args) = &self.slice {
             let (input, output) = pair(args, "--slice")?;
@@ -831,6 +859,31 @@ impl Cli {
             "exported {} GIF frames ({width}x{height} @ {:.0} fps) -> {}",
             frames.len(),
             self.fps,
+            output.display()
+        ))
+    }
+
+    fn cloud_to_splat_cmd(&self, input: &Path, output: &Path) -> anyhow::Result<String> {
+        let cloud = self.load(input)?;
+        let progress = Progress::new(1);
+        let splat = crate::ops::splat::cloud_to_splat(&cloud.data, &progress)?;
+        crate::formats::splat::write_splat(output, &splat)?;
+        Ok(format!(
+            "wrote {} Gaussian splats -> {}",
+            splat.len(),
+            output.display()
+        ))
+    }
+
+    fn splat_to_mesh_cmd(&self, input: &Path, output: &Path) -> anyhow::Result<String> {
+        let splat = crate::formats::splat::read_splat(input)?;
+        let progress = Progress::new(1);
+        let mesh = crate::ops::splat::splat_to_mesh(&splat, 0.2, self.grid_size, &progress)?;
+        crate::ops::mesh::save_obj(output, &mesh)?;
+        Ok(format!(
+            "converted {} splats -> {} triangles ({})",
+            splat.len(),
+            mesh.triangles.len(),
             output.display()
         ))
     }

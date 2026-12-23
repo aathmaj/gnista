@@ -15,6 +15,7 @@ pub const EXPORT_FORMATS: &[(&str, &str)] = &[
     ("copc.laz", "COPC (cloud optimized)"),
     ("e57", "E57"),
     ("ply", "PLY (binary)"),
+    ("splat", "3D Gaussian Splat (.splat)"),
     ("csv", "CSV"),
 ];
 
@@ -49,6 +50,7 @@ pub fn import_file(
         }
         PointFormat::E57 => crate::formats::e57::read_all(path)?,
         PointFormat::Ply => vec![crate::formats::ply::read_cloud(path, name.to_string())?],
+        PointFormat::Splat => vec![crate::formats::splat::read_cloud(path, name.to_string())?],
         PointFormat::Csv | PointFormat::Xyz | PointFormat::Txt => {
             vec![read_ascii(path, name, options)?]
         }
@@ -168,6 +170,18 @@ pub fn export_clouds(path: &Path, clouds: &[Cloud], progress: &Progress) -> Resu
                     path.to_path_buf()
                 };
                 crate::formats::ply::write(&target, &cloud.data, true)?;
+            }
+        }
+        PointFormat::Splat => {
+            for cloud in clouds {
+                progress.check()?;
+                let target = if clouds.len() > 1 {
+                    numbered(path, &cloud.meta.name)
+                } else {
+                    path.to_path_buf()
+                };
+                let splat = crate::ops::splat::cloud_to_splat(&cloud.data, progress)?;
+                crate::formats::splat::write_splat(&target, &splat)?;
             }
         }
         PointFormat::Csv | PointFormat::Xyz | PointFormat::Txt => {

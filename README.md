@@ -1,8 +1,8 @@
 <div align="center">
 
-# ⚡ Gnista
+# Gnista
 
-**GPU-accelerated 3D point-cloud viewer, inspector, and processing workstation**  
+**GPU-accelerated 3D point-cloud viewer, inspector, Gaussian splat converter, and processing workstation**  
 *An open-source Rust counterpart to CloudCompare — built on `eframe`, `wgpu`, and `egui_dock`.*
 
 ![Version](https://img.shields.io/badge/version-0.4.0-58a6ff?style=flat-square)
@@ -15,24 +15,44 @@
 
 ---
 
-Gnista opens multi-gigabyte LiDAR and photogrammetry scans out-of-core, renders them with **Eye-Dome Lighting (EDL)** and **Weighted Blended OIT** at survey coordinates without vertex jitter, and provides the filtering, segmentation, change-detection, meshing, and export tools needed to turn raw scans into deliverables.
+Gnista is a cross-platform, GPU-accelerated 3D point-cloud workstation written in Rust. It streams multi-gigabyte LiDAR, photogrammetry, spatial/IR, and 3D Gaussian Splatting (`.splat`) datasets out-of-core, renders them at full `f64` survey coordinates without vertex jitter using **Eye-Dome Lighting (EDL)** and **Weighted Blended Order-Independent Transparency (OIT)**, and provides both an interactive docked GUI and a scriptable headless CLI for filtering, segmentation, change detection, meshing, and deliverables export.
 
 ---
 
-## 📊 Workstation Status
+## Table of Contents
 
-| Subsystem | Coverage | Highlights |
-| --- | --- | --- |
-| **Core Rendering & GPU** | `██████████` **100%** | RTE `f64→f32`, frustum + SSE/LOD, LRU VRAM cache, EDL + presets, Weighted Blended OIT, Split-Screen Compare |
-| **Processing & Analysis** | `██████████` **100%** | Subsample, SOR/ROR, PCA Normals, RANSAC, ICP, C2C, **M3C2**, **C2M + 2.5D Mesh**, **Ground Filter**, **Connected Components**, **Region Growing**, **DEM / Hillshade / Contours** |
-| **Formats & I/O** | `█████████░` **90%** | COPC/LAZ (out-of-core), LAS/LAZ, E57, PLY, ASCII/CSV, OBJ/STL mesh import, DXF/CSV/PNG exports |
-| **Workstation UI & CLI** | `██████████` **100%** | Dockable panels, Quick-Action Toolbar, Floating HUD (Picked Point + Colorbar), Custom Ramp Editor, Class Filtering, Flight-Line Keyframes, Sequence PNG Export, Headless CLI |
-
-> See [ROADMAP.md](ROADMAP.md) for the full release history and planned `v0.5+` features.
+1. [Workstation Status](#workstation-status)
+2. [Screenshots](#screenshots)
+3. [Quick Start](#quick-start)
+4. [Features in Detail](#features-in-detail)
+   - [Rendering and Visualization](#rendering-and-visualization)
+   - [Processing and Analysis](#processing-and-analysis)
+   - [3D Gaussian Splatting and Video Pipeline](#3d-gaussian-splatting-and-video-pipeline)
+   - [Measurement and Inspection](#measurement-and-inspection)
+5. [Supported Formats](#supported-formats)
+6. [Headless CLI Reference](#headless-cli-reference)
+7. [Controls and Shortcuts](#controls-and-shortcuts)
+8. [Architecture](#architecture)
+9. [Building and Testing](#building-and-testing)
+10. [Roadmap and License](#roadmap-and-license)
 
 ---
 
-## 📸 Screenshots
+## Workstation Status
+
+| Subsystem | Coverage | Status | Highlights |
+| --- | --- | --- | --- |
+| **Core Rendering & GPU** | `[##########]` **100%** | Complete | RTE `f64->f32`, frustum + SSE/LOD culling, LRU VRAM cache, 2-pass EDL + presets, Weighted Blended OIT, Split-Screen Swipe Compare, Normal-Lit shading, 3D Mesh Wireframe Overlays |
+| **Processing & Analysis** | `[##########]` **100%** | Complete | Spatial/Voxel/Random Subsample, SOR/ROR, PCA Normals, RANSAC, ICP, C2C, M3C2, C2M + 2.5D Meshing, Ground Filter (PMF), Connected Components, Region Growing, DEM/Hillshade/Contours |
+| **3D Gaussian Splatting** | `[########--]` **80%** | Phase 1 | Native 32-byte `.splat` read/write, Cloud/IR -> `.splat`, `.splat` -> Mesh (`.obj`), `ffmpeg`/`brush` video-to-splat bridge |
+| **Formats & I/O** | `[######### ]` **90%** | Active | COPC/LAZ (out-of-core), LAS/LAZ, E57, PLY, `.splat`, ASCII/CSV, OBJ/STL mesh import, DXF/CSV/PNG/GIF exports |
+| **Workstation UI & CLI** | `[##########]` **100%** | Complete | Persistent `egui_dock` layout, Quick-Action Toolbar, Floating HUD, Custom Ramp Editor, Class Filtering, Flight-Line Keyframes, Sequence PNG/GIF Export, Full Headless CLI |
+
+> See [ROADMAP.md](ROADMAP.md) for the milestone plan from **v0.5** through **v1.0**.
+
+---
+
+## Screenshots
 
 | Terrain demo (`--demo terrain`) | Two overlapping scans (`--demo two-scans`) |
 | :---: | :---: |
@@ -42,133 +62,237 @@ Gnista opens multi-gigabyte LiDAR and photogrammetry scans out-of-core, renders 
 | :---: | :---: |
 | <img src="docs/building.png" width="420" alt="Building facade"> | <img src="docs/from-file.png" width="420" alt="COPC terrain"> |
 
-All four are rendered headlessly from the checked-in synthetic scenes with `--screenshot`.
+All four screenshots are rendered headlessly from the checked-in synthetic scenes using `--screenshot`.
 
 ---
 
-## 🚀 Quick Start
+## Quick Start
 
 ```bash
-cargo run --release -- --demo terrain            # open the GUI on a demo scene
-cargo run --release -- examples/data/building.ply  # open a point-cloud file
+# Open the workstation on a built-in synthetic demo scene
+cargo run --release -- --demo terrain
+
+# Open any point-cloud or Gaussian splat file
+cargo run --release -- examples/data/building.ply
+
+# Inspect file metadata and bounds headlessly
 cargo run --release -- --info examples/data/terrain.copc.laz
 ```
 
-Built-in deterministic `--demo <name>` scenes: `terrain`, `building`, `topography`, `vegetation`, `two-scans`, and `ascii`.
+Built-in deterministic `--demo <NAME>` scenes (no external downloads required):
+- `terrain` — UTM-scale terrain with pond and structures (exercises `f64` RTE rendering)
+- `building` — multi-facade architectural scan with RGB
+- `topography` — contoured elevation surface
+- `vegetation` — multi-return canopy and ground
+- `two-scans` — overlapping scans offset for ICP registration and M3C2/C2C testing
+- `ascii` — tabular survey sample
 
 ---
 
-## ✨ Features
+## Features in Detail
 
-### 🎨 Rendering & Visualization
-- **Relative-to-Eye (`f64 → f32`)** transforms keep georeferenced UTM clouds rock-steady at sub-millimetre zoom.
-- **Out-of-core Octree + LRU VRAM Cache** (5M–100M point budget) with CPU frustum culling and screen-space-error LOD traversal.
-- **Two-Pass WGSL Eye-Dome Lighting (EDL)** with tuned presets (*Airborne Terrain*, *Indoor Architecture*, *Dense Vegetation*, *High-Density Fine*) + manual strength/radius sliders.
-- **Order-Independent Transparency (OIT)**: Weighted Blended OIT (`Rgba16Float` accumulation + `R8Unorm` revealage) for overlapping semi-transparent clouds.
-- **Split-Screen Dual-Viewport Comparison**: Side-by-side synchronized camera comparison (`View ▸ Split-screen compare` or toolbar `Split`).
-- **Floating Viewport HUD**: Live picked-point attribute inspector (`f64` XYZ, RGB, intensity, ASPRS class, scalar value), scalar colorbar legend, and active tool/projection/EDL badge.
-- **Custom Colour-Map Editor & Class Filtering**: 8 built-in ramps + editable `Custom` multi-stop gradient (persisted to `custom_ramp.ron`), draggable scalar histograms, and per-class ASPRS visibility toggles.
-- **Flight-Line Keyframes & Sequence Export**: Catmull-Rom camera station keyframes (`View ▸ Flight line`), sibling-cloud sequence playback, and numbered PNG frame export.
+### Rendering and Visualization
+- **Relative-to-Eye (`f64 -> f32`) Precision**: Subtracts per-cloud `f64` origins on the CPU/uniform split so georeferenced UTM coordinates (`~5e5, 4.1e6`) render without vertex jitter even at sub-millimetre zoom.
+- **Out-of-Core Octree & LRU VRAM Cache**: Streams COPC/LAZ and octree-indexed clouds within a configurable 5M–100M point VRAM budget using CPU frustum culling and screen-space-error (SSE) LOD traversal.
+- **Two-Pass WGSL Eye-Dome Lighting (EDL)**: Depth pre-pass + 8-neighbour depth-gradient shading with four tuned presets (*Airborne Terrain*, *Indoor Architecture*, *Dense Vegetation*, *High-Density Fine*) plus manual strength and radius sliders.
+- **Order-Independent Transparency (Weighted Blended OIT)**: Renders opaque clouds first with depth writes, then accumulates translucent clouds into `Rgba16Float` accumulation and `R8Unorm` revealage targets (`points.wgsl` + `oit.wgsl`) for order-independent blending.
+- **Split-Screen Swipe Comparison**: Side-by-side synchronized camera comparison (`View -> Split-screen compare` or toolbar `Split`) with an interactive draggable vertical divider (`8%` to `92%`).
+- **Normal-Lit Shading (`Lit`)**: Optional directional Lambertian shading modulated by PCA surface normals.
+- **3D Mesh Wireframe Overlays**: Preview reconstructed 2.5D surfaces or load `.obj`/`.stl` triangle meshes directly over point clouds in the 3D viewport.
+- **Custom Colour-Map Editor & Class Filtering**: 8 built-in ramps (`Viridis`, `Turbo`, `Jet`, `Inferno`, `Grayscale`, `Magma`, `Plasma`, `Cividis`) plus an editable multi-stop `Custom` ramp persisted to `custom_ramp.ron`, draggable scalar histograms, and per-class ASPRS visibility checkboxes.
+- **Floating Viewport HUD**: Top-left tool/projection/EDL pill, bottom-left scalar colorbar legend, and live hovered/picked point attribute card (`f64` XYZ, RGB, intensity, ASPRS class, active scalar value).
+- **Flight-Line Keyframes & Sequence Export**: Capture camera stations for smooth Catmull-Rom flythroughs (`View -> Flight line`), step/play sibling clouds (`Sequence` bar), and export numbered PNGs or animated GIFs.
 
-### 🧪 Processing & Analysis (Async, Cancellable, Undoable)
-- **Filtering & Subsampling**: Spatial, voxel-grid, random subsampling; Statistical (SOR) and Radius (ROR) outlier removal.
-- **Normals & Surface Attributes**: PCA normal estimation with orientation propagation, roughness, and local density scalar fields.
-- **Segmentation & Classification**:
-  - **Ground Filter (PMF-style)**: Multi-scale morphological opening classifying ASPRS `Ground (2)` vs `Unclassified (1)` or splitting ground/non-ground.
-  - **Connected Components**: Euclidean spatial clustering (`Cluster` scalar field or split into child clouds).
-  - **Region Growing**: Normal-angle + surface-variation planar patch segmentation (`Region` scalar field or split).
-  - **RANSAC Plane** fitting.
-- **Change Detection & Distance**:
-  - **M3C2**: Normal-oriented signed change detection with local cylinder projection and uncertainty (`M3C2_dist`, `M3C2_uncertainty`).
-  - **Cloud-to-Mesh (C2M) & 2.5D Meshing**: Reconstruct 2.5D triangulated surfaces (export `.obj`), load `.obj`/`.stl` meshes, and compute signed C2M distances.
-  - **Cloud-to-Cloud (C2C)** nearest-neighbour distance & **ICP Registration** (point-pair / colour-pair seeding + 4×4 matrix report).
-- **Raster, Contours & Profile Export**:
-  - **2.5D DEM & Hillshade PNG** heightmap / shaded-relief export.
-  - **Marching-Squares Contours** exported to **DXF** or **CSV**.
-  - **Cross-Section Profile** 2D CSV / DXF export directly from the Profile tab.
-  - **Slice Extraction**: Clip-box slab extraction or multi-slab sweep along X/Y/Z.
+### Processing and Analysis
+All processing jobs run asynchronously on background worker threads with progress reporting, cancellation (`Ctrl+Esc`), and command-pattern undo/redo (`Ctrl+Z` / `Ctrl+Y`).
+
+- **Subsampling & Outlier Removal**: Spatial minimum-distance, voxel-grid, and random subsampling; Statistical Outlier Removal (SOR) and Radius Outlier Removal (ROR).
+- **PCA Normals & Surface Fields**: Local kNN/radius PCA normal estimation with orientation propagation, surface roughness, and local point density scalar fields.
+- **Ground Filtering (PMF-style)**: Multi-scale 2D XY morphological opening (`ops::ground`) classifying ASPRS `Ground (2)` vs `Unclassified (1)` or splitting into `[ground]` / `[non-ground]` clouds.
+- **Euclidean Connected Components**: Spatial grid flood-fill clustering (`ops::cluster`) writing a `Cluster` scalar field or splitting into child clouds.
+- **Region Growing Segmentation**: Planar/smooth patch segmentation (`ops::region_grow`) using PCA normal-angle and surface-variation curvature thresholds.
+- **RANSAC Plane Fitting**: Robust plane extraction.
+- **Registration & Change Detection**:
+  - **M3C2-style Signed Change Detection** (`ops::m3c2`): Cylinder projection along local surface normals yielding signed distances (`M3C2_dist`) and local roughness uncertainty (`M3C2_uncertainty`).
+  - **Cloud-to-Mesh (C2M) & 2.5D Surface Reconstruction** (`ops::mesh`): Reconstruct 2.5D triangulated surfaces, load `.obj`/`.stl` meshes, and compute signed point-to-triangle distances (`C2M`).
+  - **Cloud-to-Cloud (C2C) & ICP Registration**: Nearest-neighbour distance and Iterative Closest Point alignment with RMS report and 4x4 transform matrix.
+- **Raster, Contours & Slicing**:
+  - **2.5D DEM & Hillshade PNG** export (`ops::raster`).
+  - **Marching-Squares Contours** exported to ASCII **DXF** or **CSV**.
+  - **Cross-Section Profile** 2D **CSV** and **DXF** export from the Profile tab.
+  - **Clip-Box Slicing**: Single-slab extraction or multi-slab sweep along X, Y, or Z (`ops::slice`).
+
+### 3D Gaussian Splatting and Video Pipeline
+- **Native `.splat` I/O (`src/formats/splat.rs`)**: Reads and writes standard 32-byte binary `.splat` files (`[f32; 3]` position, `[f32; 3]` scale, `[u8; 4]` RGBA, `[u8; 4]` quantized quaternion), mapping opacity and mean scale to inspectable scalar fields.
+- **Point Cloud / Spatial-IR to `.splat` (`--to-splat`)**: Converts any LiDAR, RGB-D, or infrared/intensity cloud into oriented 3D Gaussian splats using local kNN spacing and PCA normal quaternion alignment.
+- **`.splat` to Mesh (`--splat-to-mesh`)**: Prunes low-opacity floater splats and reconstructs a 2.5D triangle mesh exported to Wavefront `.obj`.
+- **Video-to-3DGS Bridge (`--from-video`)**: Uses `ffmpeg` to extract keyframes from `.mp4`/`.mov`/`.mkv` video and invokes `brush` (if installed on `PATH`) to train a `.splat` model.
+
+### Measurement and Inspection
+- Exact `f64` point picking with full attribute readout
+- 2-point distance (`dX`, `dY`, `dZ`, Euclidean distance)
+- Multi-segment polyline length
+- 3-point angle measurement
+- 2.5D grid volume computation
+- Interactive 2D Profile and Scalar Histogram tabs
 
 ---
 
-## 📦 Supported Formats
+## Supported Formats
 
 | Format | Read | Write | Notes |
 | --- | :---: | :---: | --- |
-| `.copc.laz` | ✅ | ✅ | Native out-of-core octree streaming, LOD previews |
-| `.las` / `.laz` | ✅ | ✅ | Full attributes, GPS time, return numbers, ASPRS classes |
-| `.e57` | ✅ | ✅ | Pure-Rust ASTM E57, multi-scan |
-| `.ply` | ✅ | ✅ | Binary and ASCII, RGB |
-| `.xyz` / `.pts` / `.txt` / `.csv` | ✅ | ✅ (CSV) | Configurable column mapping dialog |
-| `.obj` / `.stl` | ✅ | ✅ (OBJ) | Triangle meshes for C2M distance & 2.5D surface export |
-| `.dxf` / `.png` | — | ✅ | Contours/profile DXF, DEM/hillshade PNG, sequence frames |
+| `.copc.laz` | Yes | Yes | Native out-of-core octree streaming and LOD previews (behind default `copc` feature) |
+| `.las` / `.laz` | Yes | Yes | Full attributes, GPS time, return numbers, ASPRS classification |
+| `.e57` | Yes | Yes | Pure-Rust ASTM E57 reader/writer, multi-scan support |
+| `.ply` | Yes | Yes | Binary and ASCII, RGB |
+| `.splat` | Yes | Yes | 32-byte binary 3D Gaussian Splatting format |
+| `.xyz` / `.pts` / `.txt` / `.csv` | Yes | Yes (CSV) | Configurable column mapping dialog with header auto-detection |
+| `.obj` / `.stl` | Yes | Yes (OBJ) | Triangle meshes for C2M distance, 2.5D surface export, and viewport overlays |
+| `.dxf` / `.png` / `.gif` | No | Yes | Contours/profile DXF, DEM/hillshade PNG, screenshots, and animated GIFs |
 
 ---
 
-## 🖥️ Headless CLI
+## Headless CLI Reference
 
-Every major operation works headlessly without opening a window:
+Every processing, conversion, and rendering operation can be executed headlessly without opening a window:
 
 ```bash
-# Format conversion, subsampling & outlier removal
+# Format conversion, subsampling, and outlier removal
 gnista --convert in.copc.laz out.laz
 gnista --subsample in.laz out.ply --voxel 0.05
+gnista --subsample in.laz out.ply --random 0.25
 gnista --sor in.las out.las --k 12 --sigma 1.5
 gnista --ror in.las out.las --radius 0.5 --k 4
 
-# Registration, clustering, ground filtering & segmentation
+# Registration, clustering, ground filtering, and segmentation
 gnista --icp scan-a.las scan-b.las merged.laz --iterations 50
 gnista --ground-filter terrain.laz classified.laz --grid-size 1.5 --height-threshold 0.4
 gnista --cluster building.ply clusters.laz --radius 0.5 --min-points 50
 gnista --region-grow in.laz regions.laz --angle 15 --min-points 50
 
-# Change detection, C2M, DEM, contours & slicing
+# Change detection, C2M, DEM, contours, and slicing
 gnista --m3c2 epoch1.laz epoch2.laz diff.laz
 gnista --c2m scan.laz surface.obj c2m.laz
 gnista --dem terrain.copc.laz hillshade.png --hillshade
 gnista --contours terrain.copc.laz contours.dxf --contour-interval 2.0
 gnista --slice import.laz slice.laz --slice-axis z --slice-step 0.5 --slice-thickness 0.4
 
-# Headless rendering & sequence export
+# 3D Gaussian Splatting conversions
+gnista --to-splat scan.laz model.splat
+gnista --splat-to-mesh model.splat surface.obj
+gnista --from-video walkthrough.mp4 scene.splat
+
+# Headless rendering, sequence export, and GIF export
 gnista --demo terrain --screenshot docs/terrain.png --size 1280x720 --distance 0.9
 gnista --demo two-scans --export-sequence ./frames --size 1280x720
+gnista --demo terrain --export-gif docs/turntable.gif --size 960x540 --fps 12
 gnista --info in.copc.laz
+```
+
+| Flag | Arguments / Default | Description |
+| --- | --- | --- |
+| `--convert` | `IN OUT` | Convert between supported cloud formats |
+| `--subsample` | `IN OUT` | Subsample using `--voxel`, `--spatial`, or `--random` |
+| `--sor` / `--ror` | `IN OUT` | Statistical (`--k`, `--sigma`) or Radius (`--radius`, `--k`) outlier filter |
+| `--icp` | `FROM TO OUT` | ICP alignment (`--iterations`, default `50`) and merge |
+| `--ground-filter` | `IN OUT` | PMF ground classification (`--grid-size`, `--height-threshold`) |
+| `--cluster` | `IN OUT` | Euclidean connected-components clustering (`--radius`, `--min-points`) |
+| `--region-grow` | `IN OUT` | Normal-based region growing (`--angle`, `--curvature`, `--min-points`) |
+| `--m3c2` | `REF COMP OUT` | M3C2 signed change detection (`--radius`) |
+| `--c2m` | `CLOUD MESH OUT` | Cloud-to-Mesh distance against `.obj`/`.stl` or 2.5D reconstructed cloud |
+| `--dem` | `IN OUT.png` | Export 2.5D DEM PNG (`--grid-size`, `--hillshade`) |
+| `--contours` | `IN OUT` | Extract elevation contours to `.dxf` or `.csv` (`--contour-interval`) |
+| `--slice` | `IN OUT` | Batch slice along `--slice-axis` (`--slice-step`, `--slice-thickness`) |
+| `--to-splat` | `IN OUT.splat` | Convert point cloud / spatial / IR scan to 3D Gaussian Splat |
+| `--splat-to-mesh` | `IN.splat OUT.obj` | Filter floaters and reconstruct 2.5D triangle mesh |
+| `--from-video` | `VIDEO OUT.splat` | Extract video keyframes (`ffmpeg`) and run `brush` 3DGS trainer |
+| `--screenshot` | `PNG` | Render `--demo` or `--render` headlessly (`--size`, `--yaw`, `--pitch`, `--distance`) |
+| `--export-sequence` | `DIR` | Export multi-cloud sequence frames as numbered PNGs |
+| `--export-gif` | `OUT.gif` | Export multi-cloud sequence or 360-degree turntable as animated GIF (`--fps`) |
+| `--edl-preset` | `NAME` | `Airborne Terrain`, `Indoor Architecture`, `Dense Vegetation`, `High-Density Fine` |
+| `--info` | `IN` | Print point count, attributes, and `f64` bounds |
+
+---
+
+## Controls and Shortcuts
+
+| Action | Input |
+| --- | --- |
+| Orbit camera | Left drag (or right drag) |
+| Pan camera | Middle drag, or `Alt` + Left drag |
+| Zoom at cursor | Mouse wheel |
+| Frame selection / scene | `F` |
+| Standard views (Top, Front, Right, Bottom, Back, Left) | `1` .. `6` |
+| Fly navigation mode | View -> Fly mode (`W A S D` + `Q` / `E`) |
+| Lasso / Box point selection | `Shift` + Left drag (`Space` toggles Lasso / Box) |
+| Undo / Redo | `Ctrl+Z` / `Ctrl+Y` (or `Ctrl+Shift+Z`) |
+| Cancel active tool / Cancel running jobs | `Esc` / `Ctrl+Esc` |
+| Keyboard shortcut cheatsheet | `F1` |
+
+---
+
+## Architecture
+
+The core library (`cloud`, `formats`, `io`, `octree`, `ops`, `job`) is UI-free and testable without a GPU; `ui` and `app` form a thin docked workstation shell over `Project`.
+
+```text
+src/
+  main.rs               Window bootstrap (drag-and-drop enabled)
+  lib.rs                Crate root
+  cli.rs                Headless CLI parser and command dispatch
+  app.rs                Dock layout, menus, toolbar, shortcuts, background job wiring
+  project.rs            Document state: DB tree, camera, selection, meshes, split-compare, history
+  job.rs                Background task manager with progress and cancellation
+  recent.rs             Recent-files persistence (`recent.txt`)
+  cloud/                SoA storage, AABB, DB tree, colour specs, custom colormaps, shading
+  formats/              las, copc, e57, ply, splat, ascii/csv readers and writers
+  io/                   Format dispatch, merging, numbered batch export
+  octree/               Out-of-core octree builder, storage, frustum/SSE LOD queries
+  render/               RTE camera, projections, frustum, wgpu PointRenderer, points.wgsl, oit.wgsl, edl.rs
+  ops/                  filters, normals, cluster, ground, region_grow, registration, distance,
+                        m3c2, mesh, raster, slice, splat, selection, measure, history
+  scene/                Per-cloud octree index wrapper
+  ui/                   viewport (HUD, OIT, split-compare, mesh overlay), properties, db_tree,
+                        data_views (profile/histogram), sequence, flight, capture, console, theme, workspace
+  examples/             Deterministic seeded demo generators and headless GPU snapshotter
+tests/                  Integration tests (formats, octree, ops)
 ```
 
 ---
 
-## 🛠️ Building
+## Building and Testing
 
-Requires Rust **1.89+** and a Vulkan / Metal / DX12 capable GPU for the GUI (the headless CLI runs anywhere).
+Requires **Rust 1.89+** and a Vulkan, Metal, or DirectX 12 capable GPU for the GUI and headless GPU renderer.
 
 ```bash
-git clone https://github.com/Aathmaj/gnista
+git clone https://github.com/aathmaj/gnista
 cd gnista
 cargo build --release
 ```
 
-Linux dependencies:
+Linux windowing and Vulkan dependencies:
 
 ```bash
 sudo apt install libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev \
      libudev-dev libvulkan1 mesa-vulkan-drivers
 ```
 
----
+Feature flags:
+- `copc` (enabled by default): enables `copc-reader` / `copc-writer` / `copc-core`. Build with `--no-default-features` to omit COPC support.
 
-## ⌨️ Controls & Shortcuts
+Quality gate (enforced by CI with `RUSTFLAGS=-D warnings`):
 
-| Action | Input |
-| --- | --- |
-| Orbit / Pan / Zoom | Left drag / Middle or Alt+Left drag / Wheel |
-| Frame selection / scene | `F` |
-| Standard views (Top, Front, Right, Bottom, Back, Left) | `1` … `6` |
-| Fly mode | View ▸ Fly mode (`W A S D` + `Q`/`E`) |
-| Lasso / Box selection | `Shift` + left drag (`Space` toggles) |
-| Undo / Redo | `Ctrl+Z` / `Ctrl+Y` |
-| Shortcut cheatsheet / Cancel jobs | `F1` / `Ctrl+Esc` |
+```bash
+cargo fmt --all --check
+cargo clippy --all-targets
+cargo test --all-targets
+cargo build --release
+```
 
 ---
 
-## 📄 License
+## Roadmap and License
 
-Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) at your option.
+- Roadmap: [ROADMAP.md](ROADMAP.md)
+- License: Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) at your option.
