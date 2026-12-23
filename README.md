@@ -33,8 +33,9 @@ Gnista is a cross-platform, GPU-accelerated 3D point-cloud workstation written i
 6. [Headless CLI Reference](#headless-cli-reference)
 7. [Controls and Shortcuts](#controls-and-shortcuts)
 8. [Architecture](#architecture)
-9. [Building and Testing](#building-and-testing)
-10. [Roadmap and License](#roadmap-and-license)
+9. [Open-Source Stack and Dependencies](#open-source-stack-and-dependencies)
+10. [Building and Testing](#building-and-testing)
+11. [Roadmap and License](#roadmap-and-license)
 
 ---
 
@@ -258,6 +259,24 @@ src/
   examples/             Deterministic seeded demo generators and headless GPU snapshotter
 tests/                  Integration tests (formats, octree, ops)
 ```
+
+---
+
+## Open-Source Stack and Dependencies
+
+Gnista builds on established open-source crates and external tools rather than reimplementing low-level codecs, GPU abstractions, or SfM/3DGS trainers from scratch:
+
+| Layer | Crate / Tool | Role |
+| --- | --- | --- |
+| GUI & Docking | `eframe` / `egui` 0.38, `egui_dock` 0.23, `rfd` | Cross-platform UI, dockable workstation layout, native file dialogs |
+| GPU & Shaders | `wgpu` 30.0, `egui-wgpu`, `bytemuck`, `pollster` | Vulkan/Metal/DX12/WebGPU rendering, EDL, Weighted Blended OIT |
+| Math & Parallelism | `glam` 0.34, `nalgebra` 0.35, `rayon` 1.12 | Linear algebra, SVD/PCA, multi-threaded processing |
+| Point-Cloud I/O | `las` / `laz` 0.11, `copc-*` 0.10, `e57` 0.11, `ply-rs` | LAS/LAZ, out-of-core COPC, ASTM E57, PLY codecs |
+| Image & Video | `image` 0.25 (`png`, `gif`), `ffmpeg` (optional CLI) | Screenshots, DEM/hillshade PNG, animated GIF, video keyframe extraction |
+| 3DGS Training | `brush` / `colmap` / `glomap` (optional CLI) | External Structure-from-Motion and differentiable 3DGS optimization |
+| CLI & Persistence | `clap` 4, `serde`, `ron`, `serde_json` | Headless CLI parsing, `workspace.ron`, `custom_ramp.ron` |
+
+Planned open-source integrations for `v0.5`–`v1.0` include `pyo3` + `maturin` (Python bindings), `mcap` (ROS 2 bags), `proj` (CRS/EPSG reprojection), `geotiff` (georeferenced DEMs), and `rhai` (custom scalar-field formulas and plugins).
 
 ---
 
